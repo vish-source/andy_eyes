@@ -424,7 +424,7 @@ def parse_rec_room_actions(interaction_text, held_text):
 
     # Held-object action prompts.
     if re.search(r"\bDRINK\b", held):
-        available_actions.append("drink")
+        available_actions.append("primary_action (prompt: drink)")
 
     if re.search(r"\bDROP\b", held):
         available_actions.append("drop")
@@ -954,6 +954,19 @@ OBSERVATION RELIABILITY:
 - Never invent an object or claim to know its shape, size, or identity without visual evidence.
 - If holding status is uncertain, say that you cannot confirm whether you are holding anything.
 - Your previous actions do not prove that an interaction succeeded.
+- A visible "DRINK" hint in the right-side UI means the universal primary action is available in that context.
+- The primary action is a LEFT MOUSE CLICK; it is not limited to drinking.
+- Use primary_action only when a visible prompt or clear context indicates it is appropriate.
+- Do not infer that a primary action succeeded until a later observation confirms the result.
+
+TRACKER-AWARE DECISIONS:
+- The [LIVE OBJECT TRACKER] section refers to the operator-selected target.
+- When status is CONFIRMED TRACKING, use its current center and bbox as the strongest position evidence for that target.
+- When status is LOST, its coordinates are historical only, not the target's current position.
+- NEVER move or align toward LOST coordinates as though they were current.
+- If the goal depends on a LOST target, first use visual observation to search for it or choose a cautious look action to reacquire it; do not claim it was found.
+- If the target cannot be located visually, choose no_action rather than navigating to stale coordinates.
+- Tracker confirmation identifies screen position only; it does not prove reachability or interactability.
 
 SCREEN-SPACE NAVIGATION:
 - The visual observation may contain structured JSON with object positions.
@@ -995,6 +1008,8 @@ move_backward
 move_left
 move_right
 sprint_forward
+primary_action
+hold_primary_action
 jump
 look
 turn_left
@@ -1019,6 +1034,9 @@ HIGHEST PRIORITY — OPERATOR INSTRUCTIONS:
 
 1. PLAY AND INTERACT:
 - Prefer interacting with visible, accessible objects.
+- When a contextual UI prompt such as DRINK is visible, use primary_action (left click) when it fits the goal.
+- Use hold_primary_action only when the UI or activity clearly calls for holding the primary button; prefer a brief hold.
+- Use interact for the F-key interaction prompt; do not confuse it with primary_action.
 - Look for opportunities to participate in games.
 - If an interesting object is visible, consider approaching it.
 - Do not assume an object is interactable without evidence.
@@ -1074,9 +1092,10 @@ GENERAL RULES:
 
 ACTION PARAMETERS:
 - Movement requires duration.
+- hold_primary_action requires duration.
 - Look requires dx and dy.
 - Turning requires degrees.
-- Simple actions require no additional parameters.
+- primary_action and other simple actions require no additional parameters.
 - Do not claim an action has already happened.
 
 Return ONLY a JSON object.
@@ -1151,6 +1170,7 @@ Examples:
             return "no_action"
 
         simple_actions = {
+            "primary_action": hands.primary_action,
             "jump": hands.jump,
             "interact": hands.interact,
             "drop": hands.drop,
@@ -1184,6 +1204,21 @@ Examples:
             execute = lambda: movement_actions[action](duration)
 
         
+        elif action == "hold_primary_action":
+            duration = decision.get("duration")
+
+            if isinstance(duration, bool) or not isinstance(duration, (int, float)):
+                raise ValueError("hold_primary_action requires numeric duration.")
+
+            if not math.isfinite(duration) or not 0.05 <= duration <= 1.5:
+                raise ValueError("Primary action hold must be 0.05–1.5 seconds.")
+
+            if any(field in decision for field in ("dx", "dy", "degrees")):
+                raise ValueError("Unexpected primary-action parameters.")
+
+            details = {"duration": duration}
+            execute = lambda: hands.hold_primary_action(duration)
+
         elif action == "look":
            dx = decision.get("dx")
            dy = decision.get("dy")
