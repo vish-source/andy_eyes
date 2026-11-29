@@ -48,6 +48,9 @@ PRIMARY_ACTION_WORDS = [
     "press",
     "select",
     "drink",
+    "swing",
+    "throw",
+    "exit",
 ]
 
 VISION_TIMEOUT = 240
