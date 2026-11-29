@@ -6,6 +6,7 @@ import queue
 import threading
 import time
 import json
+from pathlib import Path
 from andy_safety import AndySafety
 from andy_hands import AndyHands
 import mss
@@ -265,8 +266,26 @@ def capture_rec_room():
             screenshot.rgb
         )
 
+    # Save both the raw capture and the exact resized image sent to Qwen/OCR.
+    debug_dir = Path(__file__).resolve().parent / "debug_captures"
+    debug_dir.mkdir(exist_ok=True)
+
+    original_path = debug_dir / "rec_room_capture_original.png"
+    image.save(original_path, format="PNG")
+
+    original_size = image.size
+
     # Reduce image size to make CPU vision faster.
     image.thumbnail((1280, 720))
+
+    processed_path = debug_dir / "rec_room_capture_used.jpg"
+    image.save(processed_path, format="JPEG", quality=90)
+
+    say(
+        f"[CAPTURE] Original: {original_size[0]}x{original_size[1]} | "
+        f"Vision/OCR: {image.width}x{image.height}"
+    )
+    say(f"[CAPTURE] Saved screenshots to: {debug_dir}")
 
     buffer = io.BytesIO()
     image.save(buffer, format="JPEG", quality=75)
