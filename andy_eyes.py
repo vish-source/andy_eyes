@@ -37,6 +37,19 @@ BRAIN_MODEL = "qwen2.5:7b"
 
 WINDOW_TITLE = "Rec Room"
 
+# Edit this list to recognize additional right-side prompts as a
+# universal left-click / primary action. Use lowercase whole words.
+PRIMARY_ACTION_WORDS = [
+    "interact",
+    "click",
+    "shoot",
+    "use",
+    "activate",
+    "press",
+    "select",
+    "drink",
+]
+
 VISION_TIMEOUT = 240
 BRAIN_TIMEOUT = 120
 
@@ -441,13 +454,22 @@ def parse_rec_room_actions(interaction_text, held_text):
     if re.search(r"\bINTERACT\b", interaction):
         available_interactions.append("interact")
 
-    # Held-object action prompts.
-    if re.search(r"\bDRINK\b", held):
-        available_actions.append("primary_action (prompt: drink)")
+    # Editable word bank: only match complete words in the right-side
+    # hint region, not ordinary text elsewhere on the screen.
+    primary_matches = []
+    for word in PRIMARY_ACTION_WORDS:
+        word = word.strip()
+        if word and re.search(rf"\b{re.escape(word)}\b", held, re.IGNORECASE):
+            primary_matches.append(word)
 
+    for word in primary_matches:
+        available_actions.append(f"primary_action (prompt: {word})")
+
+    # THROW uses the highlighted left mouse button.
     if re.search(r"\bTHROW\b", held):
-        available_actions.append("throw (X)")
+        available_actions.append("throw (primary_action / left click)")
 
+    # DROP remains the X-key action.
     if re.search(r"\bDROP\b", held):
         available_actions.append("drop (X)")
 
@@ -974,16 +996,16 @@ Focus on deciding what to DO.
 OBSERVATION RELIABILITY:
 - Visual observations can be incorrect or uncertain.
 - "Held objects: Unknown object" does NOT prove that you are holding something.
-- Only consider yourself confirmed to be holding an object when the observation
-  explicitly identifies a visible "Drop" or "Throw" control hint with [X] on the RIGHT SIDE of the screen.
+- Only consider yourself confirmed to be holding an object when the RIGHT SIDE
+  shows a Drop [X] or Throw hint. Throw uses the highlighted left mouse button.
 - Never invent an object or claim to know its shape, size, or identity without visual evidence.
 - If holding status is uncertain, say that you cannot confirm whether you are holding anything.
 - Your previous actions do not prove that an interaction succeeded.
 - A visible "DRINK" hint in the right-side UI means the universal primary action is available in that context.
 - The primary action is a LEFT MOUSE CLICK; it is not limited to drinking.
 - Use primary_action only when a visible prompt or clear context indicates it is appropriate.
-- A visible THROW [X] hint means use the throw action (X), not primary_action or movement.
-- When the operator asks you to throw a held object and THROW [X] is visible, choose throw immediately; do not walk toward a target first unless the operator explicitly asks you to approach it.
+- A visible THROW hint means use throw, which is a left mouse click (primary_action), not X.
+- When the operator asks you to throw a held object and THROW is visible, choose throw immediately; do not walk toward a target first unless the operator explicitly asks you to approach it.
 - Do not infer that a primary action succeeded until a later observation confirms the result.
 
 TRACKER-AWARE DECISIONS:
@@ -1065,8 +1087,8 @@ HIGHEST PRIORITY — OPERATOR INSTRUCTIONS:
 - When a contextual UI prompt such as DRINK is visible, use primary_action (left click) when it fits the goal.
 - Use hold_primary_action only when the UI or activity clearly calls for holding the primary button; prefer a brief hold.
 - Use interact for the F-key interaction prompt; do not confuse it with primary_action.
-- Use throw when the held-object UI explicitly shows THROW [X]; it uses the X key.
-- Use drop only when the UI indicates a normal drop rather than a throw.
+- Use throw when the held-object UI explicitly shows THROW; it uses the left mouse click (primary_action).
+- Use drop when the UI shows DROP [X]; it uses the X key.
 - Look for opportunities to participate in games.
 - If an interesting object is visible, consider approaching it.
 - Do not assume an object is interactable without evidence.
@@ -1204,7 +1226,7 @@ Examples:
             "jump": hands.jump,
             "interact": hands.interact,
             "drop": hands.drop,
-            "throw": hands.drop,
+            "throw": hands.primary_action,
             "wave_right": hands.wave_right,
             "wave_left": hands.wave_left,
         }
