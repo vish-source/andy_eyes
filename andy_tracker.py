@@ -8,7 +8,7 @@ import pygetwindow as gw
 class AndyTracker:
     def __init__(self):
         self.sct = mss.mss()
-
+        self.verbose = False # Set to True for detailed logging
         self.target_name = None
         self.template = None
         self.template_gray = None
@@ -51,7 +51,12 @@ class AndyTracker:
         self.debug = True
         self.debug_window = "Andy Tracker Debug"
 
+    def log(self, *args, **kwargs):
+        if self.verbose:
+            print(*args, **kwargs)
+
     def capture(self):
+
         windows = gw.getWindowsWithTitle("Rec Room")
 
         if not windows:
@@ -71,10 +76,16 @@ class AndyTracker:
 
         frame = np.array(self.sct.grab(monitor))
 
-        return cv2.cvtColor(
+        frame = cv2.cvtColor(
             frame,
             cv2.COLOR_BGRA2BGR
         )
+
+        self.frame_size = (frame.shape[1], frame.shape[0])
+
+        return frame
+
+
 
     def create_tracker(self):
         if self.tracker_type == "CSRT":
@@ -134,7 +145,7 @@ class AndyTracker:
             neutral = (row[:, :, 1] < 65) & (row[:, :, 2] > 120)
             orange = (row[:, :, 0] < 25) & (row[:, :, 1] > 100)
 
-            print(
+            log(
                 f"Y={row_y:3}: "
                 f"neutral={neutral.mean():.2%}, "
                 f"orange={orange.mean():.2%}"
@@ -162,14 +173,14 @@ class AndyTracker:
             ) / neutral_wall_mask.size
         )
 
-        print(
+        log(
             f"[CONTEXT] Reference neutral/bright ratio: "
             f"{self.reference_wall_ratio:.3f}"
         )
 
         self.bbox = (x, y, width, height)
-        print("[INIT] Original bbox:", self.bbox)
-        print("[INIT] Original center:", (
+        log("[INIT] Original bbox:", self.bbox)
+        log("[INIT] Original center:", (
             self.bbox[0] + self.bbox[2] // 2,
             self.bbox[1] + self.bbox[3] // 2
         ))
@@ -197,8 +208,8 @@ class AndyTracker:
             else 0
         )
 
-        print(f"[TRACKER] Acquired {name} at {self.center()}")
-        print(f"[TRACKER] Reference features: {feature_count}")
+        log(f"[TRACKER] Acquired {name} at {self.center()}")
+        log(f"[TRACKER] Reference features: {feature_count}")
 
         return True
 
@@ -292,7 +303,7 @@ class AndyTracker:
     
     def recover_orb(self, frame):
         if self.reference_descriptors is None:
-            print("[ORB] No reference descriptors available.")
+            log("[ORB] No reference descriptors available.")
             return None
 
         gray = cv2.cvtColor(
@@ -315,13 +326,13 @@ class AndyTracker:
             else 0
         )
 
-        print(
+        log(
             f"[ORB] Features | Reference: {reference_features} "
             f"| Current frame: {current_features}"
         )
 
         if descriptors is None or len(descriptors) < 2:
-            print("[ORB] Rejected: insufficient current descriptors.")
+            log("[ORB] Rejected: insufficient current descriptors.")
             return None
 
         matches = self.matcher.knnMatch(
@@ -341,13 +352,13 @@ class AndyTracker:
             if first.distance < 0.70 * second.distance:
                 good_matches.append(first)
 
-        print(
+        log(
             f"[ORB] Good matches: {len(good_matches)} "
             f"| Required: {self.orb_min_matches}"
         )
 
         if len(good_matches) < self.orb_min_matches:
-            print("[ORB] Rejected: not enough good matches.")
+            log("[ORB] Rejected: not enough good matches.")
             return None
 
         source_points = np.float32([
@@ -368,23 +379,23 @@ class AndyTracker:
         )
 
         if homography is None or mask is None:
-            print("[ORB] Rejected: homography estimation failed.")
+            log("[ORB] Rejected: homography estimation failed.")
             return None
 
         inliers = int(mask.sum())
         inlier_ratio = inliers / len(good_matches)
 
-        print(
+        log(
             f"[ORB] Inliers: {inliers} "
             f"| Ratio: {inlier_ratio:.3f}"
         )
 
         if inliers < self.orb_min_inliers:
-            print("[ORB] Rejected: too few inliers.")
+            log("[ORB] Rejected: too few inliers.")
             return None
 
         if inlier_ratio < self.orb_min_inlier_ratio:
-            print("[ORB] Rejected: inlier ratio too low.")
+            log("[ORB] Rejected: inlier ratio too low.")
             return None
 
         inlier_points = source_points[mask.ravel() == 1]
@@ -400,10 +411,10 @@ class AndyTracker:
 
         coverage = spread_area / reference_area
 
-        print(f"[ORB] Reference feature coverage: {coverage:.3f}")
+        log(f"[ORB] Reference feature coverage: {coverage:.3f}")
 
         if coverage < 0.08:
-            print("[ORB] Rejected: matches are too concentrated.")
+            log("[ORB] Rejected: matches are too concentrated.")
             return None
 
         height, width = self.template_gray.shape
@@ -420,18 +431,18 @@ class AndyTracker:
             homography
         )
 
-        print(
+        log(
             "[ORB] Transformed corners:",
             np.round(transformed.reshape(-1, 2), 1).tolist()
         )
 
-        print(
+        log(
             "[ORB] Bounding box:",
             cv2.boundingRect(transformed)
         )
 
         if not cv2.isContourConvex(transformed.astype(np.float32)):
-            print("[ORB] Rejected: invalid transformed shape.")
+            log("[ORB] Rejected: invalid transformed shape.")
             return None
 
         x, y, box_width, box_height = cv2.boundingRect(
@@ -446,7 +457,7 @@ class AndyTracker:
         )
 
         if not self.valid_bbox(bbox, frame):
-            print("[ORB] Rejected: bounding box is invalid.")
+            log("[ORB] Rejected: bounding box is invalid.")
             return None
 
         # Measure bright, low-saturation pixels in candidate.
@@ -499,7 +510,7 @@ class AndyTracker:
             )
 
             if context_difference > 0.020:
-                print(
+                log(
                     f"[ORB] Rejected: context mismatch "
                     f"(difference: {context_difference:.3f})"
                 )
@@ -511,7 +522,7 @@ class AndyTracker:
                 else "DIFFERENT"
             )
 
-            print(
+            log(
                 f"[CONTEXT] Reference: {self.reference_wall_ratio:.3f} | "
                 f"Candidate: {candidate_wall_ratio:.3f} | "
                 f"Difference: {context_difference:.3f} | "
@@ -523,7 +534,7 @@ class AndyTracker:
             0.35 * min(1.0, inliers / 30.0)
         )
 
-        print(
+        log(
             f"[ORB] SUCCESS | Matches: {len(good_matches)} "
             f"| Inliers: {inliers} "
             f"| Confidence: {confidence:.3f}"
@@ -606,7 +617,7 @@ class AndyTracker:
         if best is None:
             return None
 
-        print(
+        log(
             f"[TRACKER] Template best match: "
             f"{best['confidence']:.3f} "
             f"| Scale: {best['scale']:.2f}"
@@ -633,7 +644,7 @@ class AndyTracker:
         self.last_mode = mode
         self.last_valid = True
 
-        print(
+        log(
             f"[TRACKER] Reacquired using {mode}: "
             f"{self.center()} | Confidence: {confidence:.3f}"
         )
@@ -647,7 +658,8 @@ class AndyTracker:
             "bbox": self.bbox,
             "confidence": confidence,
             "valid": valid,
-            "mode": mode
+            "mode": mode,
+            "frame_size": getattr(self, "frame_size", None)
         }
 
     def draw_debug(self, frame):
@@ -721,14 +733,14 @@ class AndyTracker:
 
     def track(self):
         if self.tracker is None or self.bbox is None:
-            print("[TRACKER] No target acquired.")
+            log("[TRACKER] No target acquired.")
             return None
 
         frame = self.capture()
 
         if hasattr(self, "init_frame"):
-            print("[FRAME DIFF CHECK] Init shape:", self.init_frame.shape)
-            print("[FRAME DIFF CHECK] Current shape:", frame.shape)
+            log("[FRAME DIFF CHECK] Init shape:", self.init_frame.shape)
+            log("[FRAME DIFF CHECK] Current shape:", frame.shape)
 
             if self.init_frame.shape == frame.shape:
                 diff = cv2.absdiff(self.init_frame, frame)
@@ -741,7 +753,7 @@ class AndyTracker:
         if self.last_valid:
             success, candidate = self.tracker.update(frame)
             if success:
-                print(
+                log(
                     "[CSRT RAW]",
                     tuple(map(int, candidate)),
                     "center:",
@@ -751,7 +763,7 @@ class AndyTracker:
                     )
                 )
             else:
-                print("[CSRT RAW] Update failed")
+                log("[CSRT RAW] Update failed")
 
             if success and self.valid_bbox(candidate, frame):
                 score = self.appearance_score(
@@ -779,7 +791,7 @@ class AndyTracker:
 
         self.lost_frames += 1
 
-        print(
+        log(
             f"[TRACKER] Tracking uncertain. "
             f"Recovery attempt: {self.lost_frames}"
         )
@@ -821,7 +833,7 @@ class AndyTracker:
         self.last_mode = "LOST"
         self.last_confidence = 0.0
 
-        print("[TRACKER] Target not confirmed.")
+        log("[TRACKER] Target not confirmed.")
 
         if self.debug:
             self.draw_debug(frame)
@@ -875,7 +887,7 @@ class AndyTracker:
         
 
         if w == 0 or h == 0:
-            print("[TRACKER] Selection cancelled.")
+            log("[TRACKER] Selection cancelled.")
             return False
 
         # Convert preview coordinates back to original capture coordinates
@@ -884,7 +896,7 @@ class AndyTracker:
         w = round(w * frame.shape[1] / preview_width)
         h = round(h * frame.shape[0] / preview_height)
 
-        print("[TRACKER] Original-resolution selection:", (x, y, w, h))
+        log("[TRACKER] Original-resolution selection:", (x, y, w, h))
 
         self.initialize(name, (x, y, w, h))
         return True
