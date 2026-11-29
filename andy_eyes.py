@@ -53,6 +53,17 @@ PRIMARY_ACTION_WORDS = [
     "exit",
 ]
 
+# Edit this list for words shown in Rec Room's middle-screen interaction hint.
+# Every recognized word maps to F; Andy chooses tap or hold based on context.
+INTERACTION_WORDS = [
+    "interact",
+    "swap",
+    "open",
+    "activate",
+    "talk",
+    "enter",
+]
+
 VISION_TIMEOUT = 240
 BRAIN_TIMEOUT = 120
 
@@ -450,12 +461,15 @@ def parse_rec_room_actions(interaction_text, held_text):
     available_interactions = []
     available_actions = []
 
-    # General interaction prompts.
-    if re.search(r"\bSWAP\b", interaction):
-        available_interactions.append("swap")
+    # Editable middle-screen word bank. Every recognized prompt maps to F.
+    interaction_matches = []
+    for word in INTERACTION_WORDS:
+        word = word.strip()
+        if word and re.search(rf"\b{re.escape(word)}\b", interaction, re.IGNORECASE):
+            interaction_matches.append(word)
 
-    if re.search(r"\bINTERACT\b", interaction):
-        available_interactions.append("interact")
+    for word in interaction_matches:
+        available_interactions.append(f"interact (F; prompt: {word})")
 
     # Editable word bank: only match complete words in the right-side
     # hint region, not ordinary text elsewhere on the screen.
@@ -1062,6 +1076,7 @@ move_right
 sprint_forward
 primary_action
 hold_primary_action
+hold_interact
 throw
 jump
 look
@@ -1089,7 +1104,9 @@ HIGHEST PRIORITY — OPERATOR INSTRUCTIONS:
 - Prefer interacting with visible, accessible objects.
 - When a contextual UI prompt such as DRINK is visible, use primary_action (left click) when it fits the goal.
 - Use hold_primary_action only when the UI or activity clearly calls for holding the primary button; prefer a brief hold.
-- Use interact for the F-key interaction prompt; do not confuse it with primary_action.
+- Any recognized word in the middle-screen interaction prompt word bank means use F.
+- Choose interact for a quick F tap, or hold_interact with a duration when the object/activity appears to require holding F.
+- Do not confuse F interactions with primary_action, which is a left mouse click.
 - Use throw when the held-object UI explicitly shows THROW; it uses the left mouse click (primary_action).
 - Use drop when the UI shows DROP [X]; it uses the X key.
 - Look for opportunities to participate in games.
@@ -1147,7 +1164,7 @@ GENERAL RULES:
 
 ACTION PARAMETERS:
 - Movement requires duration.
-- hold_primary_action requires duration.
+- hold_primary_action and hold_interact require duration.
 - Look requires dx and dy.
 - Turning requires degrees.
 - primary_action and other simple actions require no additional parameters.
@@ -1158,7 +1175,8 @@ Return ONLY a JSON object.
 Examples:
 {"action":"move_forward","duration":0.5,"reason":"Moving toward a visible activity."}
 {"action":"turn_left","degrees":45,"reason":"Exploring an unvisited direction."}
-{"action":"interact","reason":"Trying a nearby visible interactive object."}
+{"action":"interact","reason":"Tapping F to interact with a nearby object."}
+{"action":"hold_interact","duration":1.0,"reason":"Holding F because this interaction appears to require it."}
 {"action":"wave_right","reason":"Greeting a nearby player."}
 {"action":"no_action","reason":"The goal is complete."}
 """
@@ -1260,6 +1278,21 @@ Examples:
             execute = lambda: movement_actions[action](duration)
 
         
+        elif action == "hold_interact":
+            duration = decision.get("duration")
+
+            if isinstance(duration, bool) or not isinstance(duration, (int, float)):
+                raise ValueError("hold_interact requires numeric duration.")
+
+            if not math.isfinite(duration) or not 0.05 <= duration <= 3.0:
+                raise ValueError("F-key hold must be 0.05–3.0 seconds.")
+
+            if any(field in decision for field in ("dx", "dy", "degrees")):
+                raise ValueError("Unexpected F-key interaction parameters.")
+
+            details = {"duration": duration}
+            execute = lambda: hands.hold_interact(duration)
+
         elif action == "hold_primary_action":
             duration = decision.get("duration")
 
