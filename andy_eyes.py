@@ -298,26 +298,32 @@ def capture_rec_room():
             screenshot.rgb
         )
 
-    # Save both the raw capture and the exact resized image sent to Qwen/OCR.
-    debug_dir = Path(__file__).resolve().parent / "debug_captures"
-    debug_dir.mkdir(exist_ok=True)
-
-    original_path = debug_dir / "rec_room_capture_original.png"
-    image.save(original_path, format="PNG")
-
+    # Keep a copy for optional local debugging, but never let a debug-file
+    # path or permission problem prevent the actual screenshot from being used.
     original_size = image.size
+    original_image = image.copy()
 
     # Reduce image size to make CPU vision faster.
     image.thumbnail((1280, 720))
 
-    processed_path = debug_dir / "rec_room_capture_used.jpg"
-    image.save(processed_path, format="JPEG", quality=90)
+    try:
+        debug_dir = Path(__file__).resolve().parent / "debug_captures"
+        debug_dir.mkdir(parents=True, exist_ok=True)
+
+        original_path = debug_dir / "rec_room_capture_original.png"
+        original_image.save(original_path, format="PNG")
+
+        processed_path = debug_dir / "rec_room_capture_used.jpg"
+        image.save(processed_path, format="JPEG", quality=90)
+
+        say(f"[CAPTURE] Saved screenshots to: {debug_dir}")
+    except Exception as error:
+        say(f"[CAPTURE] Debug screenshot saving skipped: {error}")
 
     say(
         f"[CAPTURE] Original: {original_size[0]}x{original_size[1]} | "
         f"Vision/OCR: {image.width}x{image.height}"
     )
-    say(f"[CAPTURE] Saved screenshots to: {debug_dir}")
 
     buffer = io.BytesIO()
     image.save(buffer, format="JPEG", quality=75)
