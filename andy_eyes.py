@@ -138,7 +138,7 @@ def get_current_observation():
         if last_observation_error:
             freshness += (
                 "The most recent observation attempt FAILED, and there is "
-                "no older successful visual observation to fall back on.\\n"
+                "no older successful visual observation to fall back on.\n"
             )
     else:
         age = max(0.0, time.time() - last_observation_time)
