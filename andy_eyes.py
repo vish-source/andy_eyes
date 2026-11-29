@@ -1178,7 +1178,10 @@ GENERAL RULES:
 ACTION PARAMETERS:
 - Movement requires duration.
 - hold_primary_action and hold_interact require duration.
-- Look requires dx and dy.
+- Look requires integer dx and dy values, each between -80 and 80.
+- At least one look value must have an absolute value of 1 or greater.
+- The other look value may be 0 when movement is needed on only one axis.
+- Never output dx=0 and dy=0, or tiny decimal values that become 0 when converted to integers.
 - Turning requires degrees.
 - primary_action and other simple actions require no additional parameters.
 - Do not claim an action has already happened.
@@ -1188,6 +1191,7 @@ Return ONLY a JSON object.
 Examples:
 {"action":"move_forward","duration":0.5,"reason":"Moving toward a visible activity."}
 {"action":"turn_left","degrees":45,"reason":"Exploring an unvisited direction."}
+{"action":"look","dx":12,"dy":0,"reason":"Making a small horizontal camera adjustment toward the visible target."}
 {"action":"interact","reason":"Tapping F to interact with a nearby object."}
 {"action":"hold_interact","duration":1.0,"reason":"Holding F because this interaction appears to require it."}
 {"action":"wave_right","reason":"Greeting a nearby player."}
