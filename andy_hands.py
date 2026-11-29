@@ -242,8 +242,13 @@ class AndyHands:
 
             self.action_lock.release()
 
-    def primary_action(self, duration=2.0):
-        """Perform Rec Room's primary left-mouse action."""
+    def primary_action(self):
+        """Tap Rec Room's universal primary action (left mouse click)."""
+
+        return self.hold_mouse("left", 0.15)
+
+    def hold_primary_action(self, duration=0.30):
+        """Hold Rec Room's universal primary action when explicitly needed."""
 
         return self.hold_mouse("left", duration)
 
