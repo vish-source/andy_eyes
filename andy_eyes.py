@@ -60,8 +60,13 @@ INTERACTION_WORDS = [
     "swap",
     "open",
     "activate",
-    "talk",
-    "enter",
+    "push button",
+    "room-i-verse",
+    "sit",
+    "grab",
+    "return",
+    "select",
+    "go to",
 ]
 
 VISION_TIMEOUT = 240
