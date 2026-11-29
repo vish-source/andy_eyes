@@ -426,10 +426,16 @@ def parse_rec_room_actions(interaction_text, held_text):
     if re.search(r"\bDRINK\b", held):
         available_actions.append("primary_action (prompt: drink)")
 
-    if re.search(r"\bDROP\b", held):
-        available_actions.append("drop")
+    if re.search(r"\bTHROW\b", held):
+        available_actions.append("throw (X)")
 
-    holding_confirmed = "drop" in available_actions
+    if re.search(r"\bDROP\b", held):
+        available_actions.append("drop (X)")
+
+    holding_confirmed = any(
+        action.startswith(("drop", "throw"))
+        for action in available_actions
+    )
 
     return {
         "available_interactions": available_interactions,
@@ -675,7 +681,7 @@ Return JSON only. No Markdown fences or additional commentary.
             VISION_TIMEOUT,
             options={
                 "temperature": 0.2,
-                "num_predict": 220
+                "num_predict": 550
             }
         )
 
@@ -950,13 +956,15 @@ OBSERVATION RELIABILITY:
 - Visual observations can be incorrect or uncertain.
 - "Held objects: Unknown object" does NOT prove that you are holding something.
 - Only consider yourself confirmed to be holding an object when the observation
-  explicitly identifies a visible "Drop X" control hint on the RIGHT SIDE of the screen.
+  explicitly identifies a visible "Drop" or "Throw" control hint with [X] on the RIGHT SIDE of the screen.
 - Never invent an object or claim to know its shape, size, or identity without visual evidence.
 - If holding status is uncertain, say that you cannot confirm whether you are holding anything.
 - Your previous actions do not prove that an interaction succeeded.
 - A visible "DRINK" hint in the right-side UI means the universal primary action is available in that context.
 - The primary action is a LEFT MOUSE CLICK; it is not limited to drinking.
 - Use primary_action only when a visible prompt or clear context indicates it is appropriate.
+- A visible THROW [X] hint means use the throw action (X), not primary_action or movement.
+- When the operator asks you to throw a held object and THROW [X] is visible, choose throw immediately; do not walk toward a target first unless the operator explicitly asks you to approach it.
 - Do not infer that a primary action succeeded until a later observation confirms the result.
 
 TRACKER-AWARE DECISIONS:
@@ -1010,6 +1018,7 @@ move_right
 sprint_forward
 primary_action
 hold_primary_action
+throw
 jump
 look
 turn_left
@@ -1037,6 +1046,8 @@ HIGHEST PRIORITY — OPERATOR INSTRUCTIONS:
 - When a contextual UI prompt such as DRINK is visible, use primary_action (left click) when it fits the goal.
 - Use hold_primary_action only when the UI or activity clearly calls for holding the primary button; prefer a brief hold.
 - Use interact for the F-key interaction prompt; do not confuse it with primary_action.
+- Use throw when the held-object UI explicitly shows THROW [X]; it uses the X key.
+- Use drop only when the UI indicates a normal drop rather than a throw.
 - Look for opportunities to participate in games.
 - If an interesting object is visible, consider approaching it.
 - Do not assume an object is interactable without evidence.
@@ -1174,6 +1185,7 @@ Examples:
             "jump": hands.jump,
             "interact": hands.interact,
             "drop": hands.drop,
+            "throw": hands.drop,
             "wave_right": hands.wave_right,
             "wave_left": hands.wave_left,
         }
