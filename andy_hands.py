@@ -287,10 +287,18 @@ class AndyHands:
         return self.hold_key("space", 0.15)
 
     def interact(self):
-        return self.hold_key("f", 1.5)
+        """Tap Rec Room's F-key interaction."""
+
+        return self.hold_key("f", 0.15)
+
+    def hold_interact(self, duration=0.5):
+        """Hold Rec Room's F-key interaction for a chosen duration."""
+
+        return self.hold_key("f", duration)
 
     def swap(self):
-        return self.hold_key("f", 1.5)
+        # Swap is another contextual F-key interaction.
+        return self.interact()
 
     def drop(self):
         return self.hold_key("x", 0.15)
