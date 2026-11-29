@@ -17,6 +17,7 @@ from andy_memory import AndyMemory
 import pytesseract
 from pytesseract import Output
 from PIL import ImageOps, ImageEnhance, ImageFilter
+from andy_tracker import AndyTracker
 memory = None
 
 # ============================================================
@@ -41,6 +42,12 @@ BRAIN_TIMEOUT = 120
 MAX_HISTORY = 16
 MAX_NOTES = 20
 
+tracker = None
+tracking_thread = None
+tracking_stop_event = threading.Event()
+tracking_lock = threading.Lock()
+latest_tracking = None
+
 messages = queue.Queue()
 history = []
 notes = []
@@ -63,6 +70,107 @@ print_lock = threading.Lock()
 def say(message):
     with print_lock:
         print(message, flush=True)
+
+def tracking_summary():
+    with tracking_lock:
+        result = latest_tracking.copy() if latest_tracking else None
+
+    if result is None:
+        return "No object currently selected."
+
+    age = time.time() - result["timestamp"]
+
+    status = "TRACKING" if result["valid"] else "LOST"
+
+    return (
+        f"Target: {result['name']} | "
+        f"Status: {status} | "
+        f"Center: {result['center']} | "
+        f"BBox: {result['bbox']} | "
+        f"Confidence: {result['confidence']:.3f} | "
+        f"Method: {result['mode']} | "
+        f"Update age: {age:.2f}s"
+    )
+
+def get_current_observation():
+    with tracking_lock:
+        result = latest_tracking.copy() if latest_tracking else None
+
+    if result is None:
+        return last_observation
+
+    frame_size = result.get("frame_size")
+
+    if not frame_size:
+        return last_observation
+
+    frame_width, frame_height = frame_size
+
+    if frame_width <= 0 or frame_height <= 0:
+        return last_observation
+
+    x, y, width, height = result["bbox"]
+
+    # Convert tracker coordinates to 1280x720 reference coordinates.
+    scale_x = 1280 / frame_width
+    scale_y = 720 / frame_height
+
+    bbox = [
+        round(x * scale_x),
+        round(y * scale_y),
+        round((x + width) * scale_x),
+        round((y + height) * scale_y)
+    ]
+
+    center = [
+        round((x + width / 2) * scale_x),
+        round((y + height / 2) * scale_y)
+    ]
+
+    status = "CONFIRMED TRACKING" if result["valid"] else "LOST"
+
+    tracker_observation = f"""
+[LIVE OBJECT TRACKER]
+Target: {result['name']}
+Status: {status}
+Last tracked center: {center}
+Last tracked bbox: {bbox}
+Confidence: {result['confidence']:.3f}
+Tracking method: {result['mode']}
+Coordinate reference: 1280x720
+
+TRACKER RELIABILITY:
+- This target was explicitly selected by the operator.
+- When status is CONFIRMED TRACKING, its position is tracker-confirmed.
+- When status is LOST, the coordinates are only its last confirmed location.
+- Do not treat a LOST position as the object's current position.
+- Do not assume the tracked object is interactable.
+- Use Qwen for scene context, but prefer confirmed tracker coordinates
+  for this selected target.
+"""
+
+    return last_observation + "\n" + tracker_observation
+
+
+def tracking_loop():
+    global latest_tracking
+
+    while not tracking_stop_event.is_set() and not stop_event.is_set():
+        try:
+            result = tracker.track()
+
+            if result is not None:
+                with tracking_lock:
+                    latest_tracking = {
+                        **result,
+                        "timestamp": time.time()
+                    }
+
+        except Exception as error:
+            say(f"[TRACKING ERROR] {error}")
+            break
+
+        time.sleep(0.08)
 
 
 # ============================================================
@@ -676,7 +784,7 @@ YOUR CURRENT ABILITIES:
 - You cannot see the room unless a new observation is provided.
 
 LATEST VISUAL OBSERVATION:
-{last_observation}
+{get_current_observation()}
 
 OPERATOR-PROVIDED FACTS:
 {note_text}
@@ -876,7 +984,7 @@ CURRENT OPERATOR GOAL:
 """ + str(goal) + """
 
 LATEST VISUAL OBSERVATION:
-""" + str(last_observation) + """
+""" + str(get_current_observation()) + """
 
 CURRENT MEMORY:
 """ + json.dumps(memory_context, indent=2) + """
@@ -1342,6 +1450,51 @@ def process_message(message):
         show_help()
         return
 
+    if lower.startswith("/track select"):
+        global tracker, tracking_thread
+
+        if tracking_thread and tracking_thread.is_alive():
+            say("[TRACKER] Stop the current tracker first.")
+            return
+
+        parts = message.split(maxsplit=2)
+        name = parts[2] if len(parts) > 2 else "Target"
+
+        tracker = AndyTracker()
+
+        say(f"[TRACKER] Select {name} in the selection window.")
+
+        if not tracker.select_target(name):
+            tracker.close()
+            tracker = None
+            return
+
+        tracking_stop_event.clear()
+
+        tracking_thread = threading.Thread(
+            target=tracking_loop,
+            daemon=True
+        )
+
+        tracking_thread.start()
+        say("[TRACKER] Continuous tracking started.")
+        return
+
+    if lower == "/track stop":
+        tracking_stop_event.set()
+
+        if tracking_thread and tracking_thread.is_alive():
+            tracking_thread.join(timeout=2)
+
+        if tracker is not None:
+            tracker.close()
+            tracker = None
+
+        with tracking_lock:
+            latest_tracking = None
+
+        say("[TRACKER] Stopped.")
+        return
 
     if lower == "/room":
         if memory is None:
@@ -1470,7 +1623,7 @@ def process_message(message):
             say(f"Interesting objects: {data.get('interesting_objects', [])}")
             say(f"Known room objects: {data.get('known_room_objects', [])}")
             say(f"Room notes: {data.get('room_notes', [])}")
-
+            say(f"Object tracking: {tracking_summary()}")
             say("\n[LONG-TERM MEMORY]")
             say(f"Saved observations: {status.get('saved_observations', 'Unknown')}")
             say(f"Completed goals: {status.get('completed_goals', 'Unknown')}")
