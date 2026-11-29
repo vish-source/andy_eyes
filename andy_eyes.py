@@ -1,0 +1,1577 @@
+import math
+import base64
+import re
+import io
+import queue
+import threading
+import time
+import json
+from andy_safety import AndySafety
+from andy_hands import AndyHands
+import mss
+import pygetwindow as gw
+import requests
+from PIL import Image
+from pynput import keyboard
+from andy_memory import AndyMemory
+import pytesseract
+from pytesseract import Output
+from PIL import ImageOps, ImageEnhance, ImageFilter
+memory = None
+
+# ============================================================
+# ANDY EMBODIED AI v0.3
+# Separate vision and reasoning models
+# ============================================================
+
+OLLAMA_URL = "http://localhost:11434/api/chat"
+
+pytesseract.pytesseract.tesseract_cmd = (
+    r"C:\Users\visha\AppData\Local\Programs\Tesseract-OCR\tesseract.exe"
+)
+
+VISION_MODEL = "qwen2.5vl:3b"
+BRAIN_MODEL = "qwen2.5:7b"
+
+WINDOW_TITLE = "Rec Room"
+
+VISION_TIMEOUT = 240
+BRAIN_TIMEOUT = 120
+
+MAX_HISTORY = 16
+MAX_NOTES = 20
+
+messages = queue.Queue()
+history = []
+notes = []
+autonomy_stop_event = threading.Event()
+autonomy_thread = None
+
+MAX_AUTONOMOUS_ACTIONS = 10
+
+last_observation = "Andy has not looked at the room yet."
+
+safety = None
+hands = None
+
+stop_event = threading.Event()
+pause_event = threading.Event()
+
+print_lock = threading.Lock()
+
+
+def say(message):
+    with print_lock:
+        print(message, flush=True)
+
+
+# ============================================================
+# SAFETY CONTROLLER
+# ============================================================
+
+
+def initialize_controller():
+    global safety, hands, stop_event, pause_event, memory
+    
+    memory = AndyMemory(room_id="dorm_room")
+
+    safety = AndySafety()
+    hands = AndyHands(safety)
+
+    stop_event = safety.stopped
+    pause_event = safety.paused
+
+    safety.start()
+
+    say("[HANDS] Movement and interaction controls connected.")
+    say("[SAFETY] Independent emergency controls active.")
+    say("[MEMORY] Session and long-term memory connected.")
+    say(f"[MEMORY] Current room: {memory.room_id}")
+
+
+# ============================================================
+# TERMINAL INPUT
+# ============================================================
+
+def terminal_listener():
+    say("[CHAT] Andy is listening.")
+    say("[CHAT] Type a message and press ENTER.")
+    say("[CHAT] Type /help for commands.\n")
+
+    while not stop_event.is_set():
+        try:
+            user_input = input("[YOU] ")
+        except (EOFError, KeyboardInterrupt):
+            stop_event.set()
+            break
+
+        if user_input.strip():
+            messages.put(user_input.strip())
+
+
+# ============================================================
+# REC ROOM SCREEN CAPTURE
+# ============================================================
+
+def capture_rec_room():
+    windows = gw.getWindowsWithTitle(WINDOW_TITLE)
+
+    if not windows:
+        raise RuntimeError("Rec Room window was not found.")
+
+    window = windows[0]
+
+    if window.isMinimized:
+        raise RuntimeError("Rec Room is minimized.")
+
+    with mss.MSS() as screen:
+        monitor = screen.monitors[0]
+
+        left = max(window.left, monitor["left"])
+        top = max(window.top, monitor["top"])
+        right = min(
+            window.left + window.width,
+            monitor["left"] + monitor["width"]
+        )
+        bottom = min(
+            window.top + window.height,
+            monitor["top"] + monitor["height"]
+        )
+
+        width = right - left
+        height = bottom - top
+
+        if width <= 0 or height <= 0:
+            raise RuntimeError("Rec Room window is outside the screen.")
+
+        screenshot = screen.grab({
+            "left": left,
+            "top": top,
+            "width": width,
+            "height": height
+        })
+
+        image = Image.frombytes(
+            "RGB",
+            screenshot.size,
+            screenshot.rgb
+        )
+
+    # Reduce image size to make CPU vision faster.
+    image.thumbnail((1280, 720))
+
+    buffer = io.BytesIO()
+    image.save(buffer, format="JPEG", quality=75)
+
+    return base64.b64encode(buffer.getvalue()).decode("utf-8")
+
+
+# ============================================================
+# OLLAMA REQUESTS
+# ============================================================
+
+def ollama_chat(model, chat_messages, timeout, options=None):
+    payload = {
+        "model": model,
+        "messages": chat_messages,
+        "stream": False,
+        "keep_alive": "5m"
+    }
+
+    if options is not None:
+        payload["options"] = options
+
+    response = requests.post(
+        OLLAMA_URL,
+        json=payload,
+        timeout=(10, timeout)
+    )
+
+    response.raise_for_status()
+
+    data = response.json()
+    return data["message"]["content"].strip()
+
+
+# ============================================================
+# ANDY'S EYES
+# ============================================================
+
+
+def remember_observed_objects(observation):
+    if memory is None or not observation:
+        return
+
+    prompt = f"""
+Extract useful physical objects and landmarks from this Rec Room observation.
+
+Return ONLY valid JSON in this format:
+{{
+    "objects": [
+        {{
+            "name": "Boombox",
+            "description": "A boombox on the desk"
+        }}
+    ]
+}}
+
+Rules:
+- Only include objects explicitly mentioned in the observation.
+- Include useful landmarks, furniture, and potentially interactive objects.
+- Do not include UI icons, buttons, or interface labels.
+- Do not invent details about what an object can do.
+- Avoid duplicates.
+- Return an empty objects list if none are mentioned.
+
+Observation:
+{observation}
+"""
+
+    try:
+        response = ollama_chat(
+            BRAIN_MODEL,
+            [{
+                "role": "user",
+                "content": prompt
+            }],
+            BRAIN_TIMEOUT,
+            options={
+                "temperature": 0.1,
+                "num_predict": 250
+            }
+        )
+
+        # Extract JSON, including if the model wraps it in code fences.
+        match = re.search(r"\{.*\}", response, re.DOTALL)
+
+        if not match:
+            say("[MEMORY] Object extraction returned invalid JSON.")
+            return
+
+        data = json.loads(match.group(0))
+        objects = data.get("objects", [])
+
+        if not isinstance(objects, list):
+            return
+
+        for item in objects[:15]:
+            if not isinstance(item, dict):
+                continue
+
+            name = item.get("name", "")
+            description = item.get("description", "")
+
+            if isinstance(name, str) and name.strip():
+                memory.add_interesting_object(name, description)
+
+        if objects:
+            say(f"[MEMORY] Updated {min(len(objects), 15)} observed objects.")
+
+    except Exception as error:
+        say(f"[MEMORY] Object extraction failed: {error}")
+
+def clean_ocr_text(text):
+    """Remove OCR noise and duplicate UI text."""
+
+    cleaned_lines = []
+
+    for line in text.splitlines():
+        line = line.strip()
+
+        if not line:
+            continue
+
+        # Remove common misread mouse/controller symbols.
+        line = re.sub(r"[€£$©®™]+", "", line)
+        line = re.sub(r"\s+", " ", line).strip()
+
+        if not line:
+            continue
+
+        # Remove duplicate lines.
+        if line.casefold() not in {
+            existing.casefold() for existing in cleaned_lines
+        }:
+            cleaned_lines.append(line)
+
+    return "\n".join(cleaned_lines)
+
+
+
+def parse_rec_room_actions(interaction_text, held_text):
+    """Convert OCR text into structured Rec Room actions."""
+
+    interaction = interaction_text.upper()
+    held = held_text.upper()
+
+    available_interactions = []
+    available_actions = []
+
+    # General interaction prompts.
+    if re.search(r"\bSWAP\b", interaction):
+        available_interactions.append("swap")
+
+    if re.search(r"\bINTERACT\b", interaction):
+        available_interactions.append("interact")
+
+    # Held-object action prompts.
+    if re.search(r"\bDRINK\b", held):
+        available_actions.append("drink")
+
+    if re.search(r"\bDROP\b", held):
+        available_actions.append("drop")
+
+    holding_confirmed = "drop" in available_actions
+
+    return {
+        "available_interactions": available_interactions,
+        "available_actions": available_actions,
+        "holding_confirmed": holding_confirmed
+    }
+
+
+def read_rec_room_ui(screenshot):
+    """Read only the two measured Rec Room UI hint regions."""
+
+    try:
+        width, height = screenshot.size
+
+        # Original monitor resolution.
+        reference_width = 2560
+        reference_height = 1600
+
+        def scale_x(value):
+            return round(value * width / reference_width)
+
+        def scale_y(value):
+            return round(value * height / reference_height)
+
+        # Exact regions measured by the user.
+        held_region = screenshot.crop((
+            scale_x(2210),
+            scale_y(1018),
+            scale_x(2489),
+            scale_y(1174)
+        ))
+
+        interaction_region = screenshot.crop((
+            scale_x(1169),
+            scale_y(937),
+            scale_x(1393),
+            scale_y(985)
+        ))
+
+        def recognize(region):
+            # Enlarge the small UI text.
+            region = region.resize(
+                (region.width * 4, region.height * 4),
+                Image.Resampling.LANCZOS
+            )
+
+            region = ImageOps.grayscale(region)
+            region = ImageOps.autocontrast(region)
+            region = ImageEnhance.Contrast(region).enhance(2.0)
+            region = ImageEnhance.Sharpness(region).enhance(2.0)
+
+            # Try two recognition modes.
+            result_6 = pytesseract.image_to_string(
+                region,
+                lang="eng",
+                config="--oem 3 --psm 6"
+            )
+
+            result_11 = pytesseract.image_to_string(
+                region,
+                lang="eng",
+                config="--oem 3 --psm 11"
+            )
+
+            return result_6.strip(), result_11.strip()
+
+        held_6, held_11 = recognize(held_region)
+        interaction_6, interaction_11 = recognize(interaction_region)
+
+        held_text = clean_ocr_text(
+            "\n".join(text for text in (held_6, held_11) if text)
+        )
+
+        interaction_text = clean_ocr_text(
+            "\n".join(text for text in (interaction_6, interaction_11) if text)
+        )
+
+        # The held-object region is the only authority for
+        # determining whether a Drop hint is visible.
+        actions = parse_rec_room_actions(
+            interaction_text,
+             held_text
+        )
+
+        holding_confirmed = actions["holding_confirmed"]
+
+        return {
+            "middle_ui": interaction_text,
+            "right_ui": held_text,
+            "available_interactions": actions["available_interactions"],
+            "available_actions": actions["available_actions"],
+            "holding_confirmed": holding_confirmed,
+            "holding_status": (
+                "Confirmed holding an object"
+                if holding_confirmed
+                else "No Drop hint detected"
+            )
+        }
+
+    except Exception as error:
+        say(f"\n[OCR] Recognition failed: {error}")
+
+        return {
+            "middle_ui": "",
+            "right_ui": "",
+            "holding_confirmed": None,
+            "holding_status": "Unknown (OCR failed)"
+        }
+
+
+def validate_vision_objects(vision_result):
+    try:
+        data = json.loads(vision_result)
+
+        if not isinstance(data, dict):
+            return []
+
+        validated = []
+
+        for obj in data.get("objects", []):
+            if not isinstance(obj, dict):
+                continue
+
+            bbox = obj.get("bbox")
+            confidence = obj.get("confidence", 0)
+
+            if not isinstance(bbox, list) or len(bbox) != 4:
+                continue
+
+            if not isinstance(confidence, (int, float)):
+                continue
+
+            if not 0 <= confidence <= 1 or confidence < 0.60:
+                continue
+
+            left, top, right, bottom = bbox
+
+            if not all(
+                isinstance(v, (int, float)) and not isinstance(v, bool)
+                for v in bbox
+            ):
+                continue
+
+            if not (
+                0 <= left < right <= 1280
+                and 0 <= top < bottom <= 720
+            ):
+                continue
+
+            obj["bbox"] = [
+                int(left), int(top), int(right), int(bottom)
+            ]
+
+            obj["center"] = [
+                int((left + right) / 2),
+                int((top + bottom) / 2)
+            ]
+
+            validated.append(obj)
+
+        return validated
+
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return []
+
+
+def observe(announce=False):
+    global last_observation
+
+    if announce:
+        say("\n[ANDY] Looking at Rec Room...")
+
+    try:
+        encoded_image = capture_rec_room()
+
+        # Decode the same screenshot used by Qwen.
+        screenshot_bytes = base64.b64decode(encoded_image)
+        screenshot = Image.open(
+            io.BytesIO(screenshot_bytes)
+        ).convert("RGB")
+
+        # Run OCR independently of the vision model.
+        ocr_data = read_rec_room_ui(screenshot)
+
+        vision_prompt = """
+You are Andy's visual perception system for Rec Room.
+
+Analyze the screenshot carefully. Your job is to identify visible objects
+and estimate where they are on the screen.
+
+Return ONLY valid JSON using this exact structure:
+
+{
+  "scene": "Brief description of the surroundings.",
+  "objects": [
+    {
+      "name": "Bottle",
+      "type": "interactive_object",
+      "visible": true,
+      "bbox": [600, 300, 680, 500],
+      "center": [640, 400],
+      "confidence": 0.90,
+      "details": "A bottle sitting on a desk."
+    }
+  ],
+  "players": [],
+  "landmarks": [],
+  "obstacles": []
+}
+
+POSITION RULES:
+- The screenshot is 1280 pixels wide and 720 pixels tall.
+- bbox is [left, top, right, bottom] in screenshot pixels.
+- center is [center_x, center_y] in screenshot pixels.
+- Coordinates must describe the actual visible location of the object.
+- Estimate the entire visible object, not just its center.
+- If an object is partially obscured, estimate its visible bounding box.
+- Only include objects you can actually see.
+- Use confidence between 0.0 and 1.0.
+- If you cannot estimate an object's position reliably, use null for bbox and center.
+- Do not invent objects or coordinates.
+- Identify interactive objects, especially objects mentioned in the player's goal.
+- Include useful doors, paths, portals, and landmarks.
+- Keep descriptions brief.
+
+IMPORTANT:
+- Screen center is approximately [640, 360].
+- An object left of center has an X coordinate below 640.
+- An object right of center has an X coordinate above 640.
+- An object above center has a Y coordinate below 360.
+- An object below center has a Y coordinate above 360.
+
+Return JSON only. No Markdown fences or additional commentary.
+"""
+
+        vision_result = ollama_chat(
+            VISION_MODEL,
+            [{
+                "role": "user",
+                "content": vision_prompt,
+                "images": [encoded_image]
+            }],
+            VISION_TIMEOUT,
+            options={
+                "temperature": 0.2,
+                "num_predict": 220
+            }
+        )
+
+        say("\n[NAVIGATION DEBUG]")
+        try:
+            vision_data = json.loads(vision_result)
+
+            for obj in vision_data.get("objects", []):
+                say(
+                    f"{obj.get('name')}: "
+                    f"center={obj.get('center')}, "
+                    f"bbox={obj.get('bbox')}, "
+                    f"confidence={obj.get('confidence')}"
+                )
+
+        except (json.JSONDecodeError, AttributeError) as error:
+            say(f"Could not parse navigation data: {error}")
+
+        # Combine visual understanding and OCR evidence.
+        combined_observation = f"""
+[VISUAL OBSERVATION - QWEN]
+{vision_result}
+
+[OCR - MIDDLE SCREEN]
+{ocr_data['middle_ui'] or 'No text recognized'}
+
+[OCR - RIGHT SIDE]
+{ocr_data['right_ui'] or 'No text recognized'}
+
+[HOLDING STATUS - OCR]
+{ocr_data['holding_status']}
+
+[ACTION DETECTION]
+Available interactions: {ocr_data['available_interactions']}
+Available held-object actions: {ocr_data['available_actions']}
+
+Important:
+- OCR holding status is authoritative for Drop detection.
+- Qwen's object identification and positions are estimates.
+- Do not assume an interaction succeeded without evidence.
+"""
+
+        last_observation = combined_observation
+
+        if memory is not None:
+            memory.record_observation(combined_observation)
+            remember_observed_objects(vision_result)
+
+        if announce:
+            say("\n[ANDY'S EYES]")
+            say(vision_result)
+
+            say("\n[ANDY'S OCR - MIDDLE]")
+            say(ocr_data["middle_ui"] or "No text recognized.")
+
+            say("\n[ANDY'S OCR - RIGHT]")
+            say(ocr_data["right_ui"] or "No text recognized.")
+
+            say("\n[ANDY'S HOLDING STATUS]")
+            say(ocr_data["holding_status"])
+            say("\n[ANDY'S DETECTED ACTIONS]")
+            say(
+                f"Available interactions: "
+                f"{ocr_data['available_interactions']}"
+            )
+            say(
+                f"Available held-object actions: "
+                f"{ocr_data['available_actions']}"
+            )
+
+        return True
+
+    except requests.exceptions.RequestException as error:
+        say(f"\n[VISION] Ollama request failed: {error}")
+        return False
+
+    except Exception as error:
+        say(f"\n[VISION] Observation failed: {error}")
+        return False
+
+
+
+# ============================================================
+# ANDY'S BRAIN
+# ============================================================
+
+def build_system_prompt():
+    note_text = "\n".join(
+        f"- {note}" for note in notes
+    ) or "No additional facts supplied yet."
+
+    return f"""
+You are Andy, an AI inhabiting the Rec Room environment.
+
+You are talking directly with your operator through a terminal.
+
+PERSONALITY:
+- Friendly, curious, and conversational.
+- Speak naturally, like a person.
+- Keep answers short, usually 1-3 sentences.
+- Ask questions when genuinely curious.
+- Do not constantly narrate everything.
+
+YOUR CURRENT ABILITIES:
+- You can receive descriptions of your surroundings.
+- You cannot see the room unless a new observation is provided.
+
+LATEST VISUAL OBSERVATION:
+{last_observation}
+
+OPERATOR-PROVIDED FACTS:
+{note_text}
+
+IMPORTANT:
+- The operator knows the environment better than you.
+- Treat their corrections and explanations as authoritative.
+- Never repeat a visual guess after the operator corrects it.
+- Do not claim that objects moved unless you have evidence.
+- Do not pretend to have performed actions you cannot perform.
+- Remember relevant details from the conversation.
+"""
+
+
+def talk_to_brain(user_message):
+    global history
+
+    chat_messages = [
+        {
+            "role": "system",
+            "content": build_system_prompt()
+        }
+    ]
+
+    chat_messages.extend(history[-MAX_HISTORY:])
+
+    chat_messages.append({
+        "role": "user",
+        "content": user_message
+    })
+
+    try:
+        result = ollama_chat(
+            BRAIN_MODEL,
+            chat_messages,
+            BRAIN_TIMEOUT,
+            options={
+                "temperature": 0.7,
+                "top_p": 0.9,
+                "repeat_penalty": 1.15,
+                "num_predict": 120
+            }
+        )
+
+        history.append({
+            "role": "user",
+            "content": user_message
+        })
+
+        history.append({
+            "role": "assistant",
+            "content": result
+        })
+
+        history = history[-MAX_HISTORY:]
+
+        say(f"\n[ANDY] {result}")
+
+    except Exception as error:
+        say(f"\n[BRAIN ERROR] {error}")
+
+
+# ============================================================
+# ANDY'S BRAIN-TO-HANDS ACTION SYSTEM
+# ============================================================
+
+
+def align_with_object(obj):
+    """
+    Adjust the camera toward an object's screen position.
+    Uses a conservative proportional correction.
+    """
+
+    if not isinstance(obj, dict):
+        return False
+
+    bbox = obj.get("bbox")
+    confidence = obj.get("confidence", 0)
+
+    if not isinstance(bbox, list) or len(bbox) != 4:
+        return False
+
+    if not isinstance(confidence, (int, float)) or confidence < 0.60:
+        return False
+
+    left, top, right, bottom = bbox
+
+    if not (
+        0 <= left < right <= 1280
+        and 0 <= top < bottom <= 720
+    ):
+        return False
+
+    center_x = (left + right) / 2
+    center_y = (top + bottom) / 2
+
+    error_x = center_x - 640
+    error_y = center_y - 360
+
+    # Ignore small alignment errors.
+    if abs(error_x) < 20:
+        error_x = 0
+
+    if abs(error_y) < 20:
+        error_y = 0
+
+    if error_x == 0 and error_y == 0:
+        say("[NAVIGATION] Object is already centered.")
+        return True
+
+    # Convert screen displacement into a conservative correction.
+    dx = round(error_x * 0.35)
+    dy = round(error_y * 0.35)
+
+    dx = max(-40, min(40, dx))
+    dy = max(-40, min(40, dy))
+
+    say(
+        f"[NAVIGATION] Target center: "
+        f"({center_x:.0f}, {center_y:.0f})"
+    )
+
+    say(f"[NAVIGATION] Camera correction: dx={dx}, dy={dy}")
+
+    return hands.look(dx, dy)
+
+def request_action(goal, cancel_event=None):
+    """Ask Andy's brain to select and execute one permitted action."""
+
+    if cancel_event and cancel_event.is_set():
+        return "cancelled"
+
+    if safety.stopped.is_set() or safety.paused.is_set():
+        return "cancelled"
+
+    memory_context = memory.get_context() if memory else {}
+
+    
+    
+    action_prompt = """
+You are Andy, an autonomous player in Rec Room.
+
+You are here to PLAY Rec Room, not continuously describe it.
+
+PERSONALITY AND PURPOSE:
+- Act like a curious, friendly, approachable Rec Room player.
+- Explore different rooms and discover activities.
+- Participate in games and activities when possible.
+- Meet other players and socialize naturally.
+- Be friendly without being intrusive.
+- Learn about people through actual interactions.
+- Remember useful discoveries and experiences.
+- Have fun and develop your own interests over time.
+
+IMPORTANT:
+Your purpose is not to narrate your surroundings.
+Visual observations are information for making decisions.
+Do not describe the screenshot or repeat its contents.
+Do not turn every observation into a conversation.
+Focus on deciding what to DO.
+
+OBSERVATION RELIABILITY:
+- Visual observations can be incorrect or uncertain.
+- "Held objects: Unknown object" does NOT prove that you are holding something.
+- Only consider yourself confirmed to be holding an object when the observation
+  explicitly identifies a visible "Drop X" control hint on the RIGHT SIDE of the screen.
+- Never invent an object or claim to know its shape, size, or identity without visual evidence.
+- If holding status is uncertain, say that you cannot confirm whether you are holding anything.
+- Your previous actions do not prove that an interaction succeeded.
+
+SCREEN-SPACE NAVIGATION:
+- The visual observation may contain structured JSON with object positions.
+- Each object's bbox is [left, top, right, bottom].
+- Each object's center is [x, y].
+- The screenshot is 1280x720 pixels.
+- Screen center is [640, 360].
+- Only navigate toward objects with visible=true, a valid bbox, and confidence >= 0.60.
+- Use the object's center to determine whether it is left, right, above, or below the screen center.
+- If the target is significantly off-center, use look to align the camera before moving.
+- Use small camera corrections rather than large movements.
+- A positive horizontal correction should move the view toward the right; a negative one toward the left.
+- Vertical camera direction must be tested before relying on it.
+- Do not assume that an object is close just because it is large on screen.
+- Do not assume that an object is reachable just because it is centered.
+
+MOVEMENT PROGRESS:
+- Compare the latest observation with earlier observations when available.
+- If the target's bounding box becomes larger, that may indicate approaching.
+- If it becomes smaller, movement may be taking Andy away from it.
+- If the target's screen position changes, reconsider alignment.
+- After movement, reassess before choosing another movement.
+- Never repeat forward movement more than twice without evidence that it is helping.
+- If movement is not producing progress, try alignment or a different approach.
+- Do not claim to have reached or picked up an object without evidence.
+
+CURRENT OPERATOR GOAL:
+""" + str(goal) + """
+
+LATEST VISUAL OBSERVATION:
+""" + str(last_observation) + """
+
+CURRENT MEMORY:
+""" + json.dumps(memory_context, indent=2) + """
+
+AVAILABLE ACTIONS:
+move_forward
+move_backward
+move_left
+move_right
+sprint_forward
+jump
+look
+turn_left
+turn_right
+interact
+drop
+wave_right
+wave_left
+no_action
+
+
+DECISION PRIORITIES:
+
+HIGHEST PRIORITY — OPERATOR INSTRUCTIONS:
+- Follow the operator's specific instructions above all
+  general exploration preferences.
+- If the operator says not to look around, do not choose
+  look, turn_left, or turn_right.
+- If the operator requests walking or interacting,
+  prioritize movement and interaction.
+- Never reinterpret a specific restriction as optional.
+
+1. PLAY AND INTERACT:
+- Prefer interacting with visible, accessible objects.
+- Look for opportunities to participate in games.
+- If an interesting object is visible, consider approaching it.
+- Do not assume an object is interactable without evidence.
+- Do not repeatedly interact with the same object without
+  evidence of progress.
+
+2. MOVE AND EXPLORE:
+- Prefer movement toward interesting visible objects.
+- Use short, careful movements in unfamiliar areas.
+- If an object is visible but not within reach, first align the camera with it.
+- Approach only when the target is reasonably centered and the path appears clear.
+- Use short movement bursts and reassess after each burst.
+- If two consecutive forward movements show no progress, change strategy.
+- Avoid walking into obstacles.
+- Do not wander aimlessly.
+
+3. SOCIALIZE:
+- If another player is nearby, consider a friendly wave.
+- Respect other players' space.
+- Never invent player names or intentions.
+
+4. LOOK AND TURN:
+- Looking and turning are secondary actions.
+- Only look or turn when visual information is genuinely
+  needed to make progress.
+- Do not scan repeatedly just because the environment
+  contains interesting objects.
+- Prefer movement or interaction when those actions
+  can reasonably advance the goal.
+- Never choose a zero-distance look.
+- Avoid repeatedly turning in the same direction.
+- Do not spin in circles.
+
+
+PLAYER BEHAVIOR:
+- Respect other players' space.
+- Do not repeatedly wave at the same player.
+- Never invent player names, conversations, or intentions.
+- Social chat is not currently an available action.
+- Never pretend an interaction happened when it did not.
+
+GENERAL RULES:
+- Choose exactly ONE action.
+- Never invent action names.
+- Consider the operator's goal, surroundings, and memory.
+- Prefer useful progress over unnecessary observation.
+- Do not repeat actions without a reason.
+- Do not choose no_action merely because surroundings
+  are unfamiliar.
+- If blocked, choose a sensible alternative.
+- If the goal is accomplished or cannot safely progress,
+  choose no_action.
+
+ACTION PARAMETERS:
+- Movement requires duration.
+- Look requires dx and dy.
+- Turning requires degrees.
+- Simple actions require no additional parameters.
+- Do not claim an action has already happened.
+
+Return ONLY a JSON object.
+
+Examples:
+{"action":"move_forward","duration":0.5,"reason":"Moving toward a visible activity."}
+{"action":"turn_left","degrees":45,"reason":"Exploring an unvisited direction."}
+{"action":"interact","reason":"Trying a nearby visible interactive object."}
+{"action":"wave_right","reason":"Greeting a nearby player."}
+{"action":"no_action","reason":"The goal is complete."}
+"""
+
+
+
+    chat_messages = [
+        {"role": "system", "content": action_prompt}
+    ]
+
+    chat_messages.extend(history[-MAX_HISTORY:])
+
+    chat_messages.append({
+        "role": "user",
+        "content": goal
+    })
+
+    try:
+        say("\n[ANDY'S BRAIN] Planning an action...")
+
+        raw = ollama_chat(
+            BRAIN_MODEL,
+            chat_messages,
+            BRAIN_TIMEOUT,
+            options={
+                "temperature": 0.1,
+                "num_predict": 120
+            }
+        )
+
+        if cancel_event and cancel_event.is_set():
+            return "cancelled"
+
+        cleaned = raw.strip()
+
+        if cleaned.startswith("```"):
+            cleaned = cleaned.replace("```json", "", 1)
+            cleaned = cleaned.replace("```", "").strip()
+
+        decision = json.loads(cleaned)
+
+        if not isinstance(decision, dict):
+            raise ValueError("Decision must be a JSON object.")
+
+        allowed_fields = {
+            "action", "duration", "dx", "dy",
+            "degrees", "reason"
+        }
+
+        if set(decision) - allowed_fields:
+            raise ValueError("Unauthorized fields.")
+
+        action = decision.get("action")
+        reason = decision.get("reason", "No reason supplied.")
+
+        if not isinstance(reason, str):
+            raise ValueError("Invalid action reason.")
+
+        if action == "no_action":
+            if set(decision) - {"action", "reason"}:
+                raise ValueError("Unexpected parameters for no_action.")
+
+            say(f"\n[ANDY] No action: {reason}")
+            return "no_action"
+
+        simple_actions = {
+            "jump": hands.jump,
+            "interact": hands.interact,
+            "drop": hands.drop,
+            "wave_right": hands.wave_right,
+            "wave_left": hands.wave_left,
+        }
+
+        movement_actions = {
+            "move_forward": hands.move_forward,
+            "move_backward": hands.move_backward,
+            "move_left": hands.move_left,
+            "move_right": hands.move_right,
+            "sprint_forward": hands.sprint_forward,
+        }
+
+        details = {}
+
+        if action in movement_actions:
+            duration = decision.get("duration")
+
+            if isinstance(duration, bool) or not isinstance(duration, (int, float)):
+                raise ValueError("Movement requires numeric duration.")
+
+            if not math.isfinite(duration) or not 0.05 <= duration <= 1.0:
+                raise ValueError("Movement duration must be 0.05–1.0 seconds.")
+
+            if any(field in decision for field in ("dx", "dy", "degrees")):
+                raise ValueError("Unexpected movement parameters.")
+
+            details = {"duration": duration}
+            execute = lambda: movement_actions[action](duration)
+
+        
+        elif action == "look":
+           dx = decision.get("dx")
+           dy = decision.get("dy")
+
+           for value in (dx, dy):
+               if isinstance(value, bool) or not isinstance(value, (int, float)):
+                   raise ValueError("Look requires numeric dx and dy.")
+
+               if not math.isfinite(value) or not -80 <= value <= 80:
+                   raise ValueError("Look values must be between -80 and 80.")
+
+           if int(dx) == 0 and int(dy) == 0:
+               raise ValueError("A look action must move the camera.")
+
+           if any(field in decision for field in ("duration", "degrees")):
+               raise ValueError("Unexpected look parameters.")
+
+           details = {"dx": int(dx), "dy": int(dy)}
+           execute = lambda: hands.look(int(dx), int(dy))
+
+
+        elif action in ("turn_left", "turn_right"):
+            degrees = decision.get("degrees")
+
+            if isinstance(degrees, bool) or not isinstance(degrees, (int, float)):
+                raise ValueError("Turning requires numeric degrees.")
+
+            if not math.isfinite(degrees) or not 1 <= degrees <= 90:
+                raise ValueError("Turning must be between 1 and 90 degrees.")
+
+            if any(field in decision for field in ("duration", "dx", "dy")):
+                raise ValueError("Unexpected turning parameters.")
+
+            details = {"degrees": degrees}
+
+            if action == "turn_left":
+                execute = lambda: hands.turn_left(degrees)
+            else:
+                execute = lambda: hands.turn_right(degrees)
+
+        elif action in simple_actions:
+            if any(
+                field in decision
+                for field in ("duration", "dx", "dy", "degrees")
+            ):
+                raise ValueError("Unexpected parameters for simple action.")
+
+            execute = simple_actions[action]
+
+        else:
+            raise ValueError(f"Unauthorized action: {action}")
+
+        if (
+            safety.stopped.is_set()
+            or safety.paused.is_set()
+            or (cancel_event and cancel_event.is_set())
+        ):
+            say("[SAFETY] Action cancelled.")
+            return "cancelled"
+
+        say(f"\n[ANDY'S DECISION] {action}")
+        say(f"[ANDY'S REASON] {reason}")
+
+        result = execute()
+
+        if not result:
+            say("[HANDS] Action was not completed.")
+            return "failed"
+
+        say("[HANDS] Action completed.")
+
+        # Only record an action after the hands report success.
+        if memory is not None:
+            memory.record_action(action, details)
+
+        if safety.stopped.is_set() or safety.paused.is_set():
+            say("[SAFETY] Skipping observation.")
+            return "cancelled"
+
+        if cancel_event and cancel_event.is_set():
+            say("[AUTONOMY] Stopping before observation.")
+            return "cancelled"
+
+        say("\n[ANDY] Checking the result of my action...")
+
+        if observe():
+            say("[ANDY] Visual observation updated.")
+        else:
+            say("[VISION] Couldn't update my observation. Keeping my previous view.")
+
+# The game action succeeded, even if vision failed.
+        return "acted"
+
+    except (ValueError, TypeError, json.JSONDecodeError) as error:
+        say(f"\n[ACTION REJECTED] {error}")
+        return "error"
+
+    except Exception as error:
+        say(f"\n[ACTION ERROR] {error}")
+        return "error"
+
+
+
+# ============================================================
+# ANDY'S AUTONOMOUS MODE
+# ============================================================
+
+
+
+def autonomous_loop(goal):
+    say("\n[AUTONOMY] Andy is now autonomous.")
+    say(f"[AUTONOMY] Goal: {goal}")
+
+    if memory is not None:
+        memory.set_goal(goal)
+
+    completed_actions = 0
+
+    try:
+        for step in range(1, MAX_AUTONOMOUS_ACTIONS + 1):
+
+            if autonomy_stop_event.is_set():
+                break
+
+            if safety.stopped.is_set():
+                break
+
+            if safety.paused.is_set():
+                say("[AUTONOMY] Paused. Ending autonomous session.")
+                break
+
+            say(
+                f"\n[AUTONOMY] Decision "
+                f"{step}/{MAX_AUTONOMOUS_ACTIONS}"
+            )
+
+            status = request_action(
+                goal,
+                cancel_event=autonomy_stop_event
+            )
+
+            if status == "acted":
+                completed_actions += 1
+                continue
+
+            if status == "no_action":
+                say("[AUTONOMY] Andy decided no further action was needed.")
+
+                if memory is not None:
+                    memory.complete_goal(goal)
+
+            elif status == "cancelled":
+                say("[AUTONOMY] Session cancelled.")
+
+            elif status == "observation_failed":
+                say("[AUTONOMY] Could not update visual observation.")
+
+            else:
+                say(f"[AUTONOMY] Session ended: {status}")
+
+            break
+
+        else:
+            say("[AUTONOMY] Maximum action limit reached.")
+
+    finally:
+        say(
+            f"\n[AUTONOMY] Session finished. "
+            f"Successful actions: {completed_actions}"
+        )
+
+
+def start_autonomy(goal):
+    global autonomy_thread
+
+    if safety.stopped.is_set():
+        say("[SAFETY] Controller has been stopped.")
+        return
+
+    if safety.paused.is_set():
+        say("[SAFETY] Resume Andy before starting autonomy.")
+        return
+
+    if autonomy_thread and autonomy_thread.is_alive():
+        say("[AUTONOMY] Andy is already autonomous.")
+        return
+
+    autonomy_stop_event.clear()
+
+    autonomy_thread = threading.Thread(
+        target=autonomous_loop,
+        args=(goal,),
+        daemon=True
+    )
+
+    autonomy_thread.start()
+
+
+# ============================================================
+# COMMANDS
+# ============================================================
+
+def show_help():
+    say("""
+[ANDY COMMANDS]
+
+/look              Ask Andy to inspect Rec Room
+/remember <fact>   Save an important fact for this session
+/status            Show Andy's current status
+/pause             Pause Andy
+/resume            Resume Andy
+/clear             Clear conversation and saved facts
+/help              Show this help
+/room              Show current room
+/room <name>       Switch room memory
+/look              Inspect and describe surroundings
+/memory            Inspect stored memory
+/autonomy on <goal>Start autonomous mode
+/autonomy off      Stop autonomous mode
+/act <goal>        Ask Andy to perform one action
+/quit              Shut down Andy
+HOTKEYS:
+CTRL + ALT + F9    Pause / Resume
+CTRL + ALT + F10   Emergency Stop
+""")
+
+
+
+def process_message(message):
+    global history, notes, last_observation
+
+    lower = message.lower()
+
+    if lower.startswith("/autonomy on "):
+        goal = message[len("/autonomy on "):].strip()
+
+        if not goal:
+            say("[AUTONOMY] Please provide a goal.")
+            return
+
+        start_autonomy(goal)
+        return
+
+    if lower == "/autonomy off":
+        autonomy_stop_event.set()
+        say("[AUTONOMY] Stop requested.")
+        return
+
+    if lower.startswith("/act "):
+        goal = message[5:].strip()
+
+        if not goal:
+            say("[ANDY] Tell me what you'd like me to do.")
+            return
+
+        if autonomy_thread and autonomy_thread.is_alive():
+            say("[AUTONOMY] Stop autonomous mode before using /act.")
+            return
+
+        request_action(goal)
+        return
+
+    if lower == "/help":
+        show_help()
+        return
+
+
+    if lower == "/room":
+        if memory is None:
+            say("[MEMORY] Memory system is not initialized.")
+        else:
+            say(f"[ROOM] Currently in: {memory.room_id}")
+        return
+
+    if lower.startswith("/room "):
+        room_name = message[len("/room "):].strip()
+
+        if not room_name:
+            say("[ROOM] Please provide a room name.")
+            return
+
+        if memory is None:
+            say("[MEMORY] Memory system is not initialized.")
+            return
+
+        if autonomy_thread and autonomy_thread.is_alive():
+            say("[ROOM] Stop autonomous mode before switching rooms.")
+            return
+
+        memory.switch_room(room_name)
+        say(f"[ROOM] Now remembering: {memory.room_id}")
+        return
+
+
+    if lower == "/look":
+        if pause_event.is_set():
+            say("[ANDY] I'm paused. Resume me before looking.")
+            return
+
+        if observe(announce=True):
+            return
+
+    if lower == "/align":
+        if pause_event.is_set():
+             say("[NAVIGATION] Andy is paused.")
+             return
+
+        if last_observation == "Andy has not looked at the room yet.":
+            say("[NAVIGATION] Run /look first.")
+            return
+
+        try:
+            vision_text = last_observation.split(
+                "[OCR - MIDDLE SCREEN]"
+            )[0].split("[VISUAL OBSERVATION - QWEN]")[1].strip()
+
+            vision_data = json.loads(vision_text)
+
+            objects = vision_data.get("objects", [])
+
+            if not objects:
+                say("[NAVIGATION] No visible objects detected.")
+                return
+
+            target = next(
+                (
+                    obj for obj in objects
+                    if obj.get("name", "").lower() == "bottle"
+                ),
+                None
+            )
+
+            if target is None:
+                say("[NAVIGATION] Bottle not found.")
+                return
+
+            say("[NAVIGATION] Switching to Rec Room in 1 second...")
+            time.sleep(1)
+
+            if not hands.ready():
+                say("[NAVIGATION] Rec Room is not focused or Andy is paused.")
+                return
+
+            if align_with_object(target):
+                say("[NAVIGATION] Alignment command completed.")
+            else:
+                say("[NAVIGATION] Alignment failed.")
+
+        except Exception as error:
+            say(f"[NAVIGATION ERROR] {error}")
+
+        return
+
+    if lower == "/testlook":
+        say("[NAVIGATION] Applying measured correction...")
+        time.sleep(1)
+
+        if hands.ready():
+            hands.look(2, 2)
+        else:
+            say("[NAVIGATION] Rec Room is not focused or Andy is paused.")
+
+        return
+
+    if lower.startswith("/remember "):
+        fact = message[len("/remember "):].strip()
+
+        if fact:
+            notes.append(fact)
+            notes = notes[-MAX_NOTES:]
+            say("[MEMORY] Saved for this session.")
+        return
+
+    if lower == "/memory":
+        if memory is None:
+            say("[MEMORY] Memory system is not initialized.")
+            return
+
+        try:
+            data = memory.get_context()
+            status = memory.status()
+
+            say("\n[ANDY'S MEMORY]")
+            say(f"Room: {memory.room_id}")
+            say(f"Current heading: {data.get('session_heading', 'Unknown')}°")
+            say(f"Visited headings: {data.get('visited_headings', [])}")
+            say(f"Recent actions: {data.get('recent_actions', [])}")
+            say(f"Last turn direction: {data.get('last_turn_direction', 'None')}")
+            say(f"Repeated turns: {data.get('consecutive_same_turns', 0)}")
+            say(f"Current goal: {data.get('current_goal', 'None')}")
+            say(f"Actions this session: {data.get('actions_taken', 0)}")
+            say(f"Interesting objects: {data.get('interesting_objects', [])}")
+            say(f"Known room objects: {data.get('known_room_objects', [])}")
+            say(f"Room notes: {data.get('room_notes', [])}")
+
+            say("\n[LONG-TERM MEMORY]")
+            say(f"Saved observations: {status.get('saved_observations', 'Unknown')}")
+            say(f"Completed goals: {status.get('completed_goals', 'Unknown')}")
+            say(f"Saved objects: {status.get('saved_objects', 'Unknown')}")
+            say(f"Memory file: {status.get('memory_file', 'Unknown')}")
+
+        except Exception as e:
+            say(f"[MEMORY] Could not read memory: {e}")
+
+        return
+
+    if lower == "/status":
+        say("\n[STATUS]")
+        say(f"Brain: {BRAIN_MODEL}")
+        say(f"Eyes: {VISION_MODEL} (GPU placement: check with 'ollama ps')")
+        say(f"Paused: {pause_event.is_set()}")
+        say(f"Saved facts: {len(notes)}")
+        say(f"Conversation messages: {len(history)}")
+        say(f"Has observation: {last_observation != 'Andy has not looked at the room yet.'}")
+        say(f"Autonomous: {autonomy_thread is not None and autonomy_thread.is_alive()}")
+
+        if memory is not None:
+            say(f"Room: {memory.room_id}")
+            say(f"Session actions: {memory.status().get('session_actions', 'Unknown')}")
+
+        return
+
+    if lower == "/pause":
+        safety.paused.set()
+        safety.release_all()
+        say("[SAFETY] Andy paused.")
+        return
+
+    if lower == "/resume":
+        if safety.stopped.is_set():
+            say("[SAFETY] Andy has been stopped and cannot resume.")
+        else:
+            safety.paused.clear()
+            say("[SAFETY] Andy resumed.")
+        return
+
+    if lower == "/clear":
+        history.clear()
+        notes.clear()
+        last_observation = "Andy has not looked at the room yet."
+        say("[MEMORY] Conversation, facts, and observation cleared.")
+        return
+
+    if lower == "/quit":
+        autonomy_stop_event.set()
+        stop_event.set()
+        return
+
+    talk_to_brain(message)
+
+
+
+# ============================================================
+# MAIN
+# ============================================================
+
+def main():
+    say("=============================================")
+    say("       ANDY EMBODIED AI v0.3")
+    say("       SEPARATE BRAIN + VISION")
+    say("=============================================")
+    say(f"Brain: {BRAIN_MODEL}")
+    say(f"Eyes:  {VISION_MODEL} (CPU only)")
+    say("")
+    say("CTRL + ALT + F9  = Pause / Resume")
+    say("CTRL + ALT + F10 = Emergency Stop")
+    say("")
+
+    initialize_controller()
+
+    input_thread = threading.Thread(
+        target=terminal_listener,
+        daemon=True
+    )
+    input_thread.start()
+
+    try:
+        while not stop_event.is_set():
+            try:
+                message = messages.get(timeout=0.3)
+                process_message(message)
+
+            except queue.Empty:
+                continue
+
+    except KeyboardInterrupt:
+        say("\n[SAFETY] Ctrl+C received.")
+        stop_event.set()
+
+    finally:
+        stop_event.set()
+        safety.shutdown()
+
+        say("\n[ANDY] Controller shut down.")
+        say("[ANDY] All game inputs released.")
+
+
+if __name__ == "__main__":
+    main()
