@@ -91,6 +91,8 @@ autonomy_thread = None
 MAX_AUTONOMOUS_ACTIONS = 3
 
 last_observation = "Andy has not looked at the room yet."
+last_observation_time = None
+last_observation_error = None
 
 safety = None
 hands = None
@@ -127,21 +129,51 @@ def tracking_summary():
     )
 
 def get_current_observation():
+    if last_observation_time is None:
+        freshness = (
+            "[OBSERVATION FRESHNESS]\n"
+            "No successful visual observation has been recorded yet. "
+            "You cannot describe the current room from visual evidence.\n"
+        )
+    else:
+        age = max(0.0, time.time() - last_observation_time)
+        freshness = (
+            "[OBSERVATION FRESHNESS]\n"
+            f"Last successful visual observation: {age:.1f} seconds ago.\n"
+        )
+        if last_observation_error:
+            freshness += (
+                "The most recent observation attempt FAILED. "
+                "The visual description below is older context, not a view "
+                "of the current screen. Be transparent about this and do not "
+                "claim that it describes what is visible now.\n"
+            )
+        elif age > 30:
+            freshness += (
+                "This observation is stale. It may no longer match the "
+                "current screen; do not present it as current.\n"
+            )
+        else:
+            freshness += (
+                "This is the latest successful visual observation, but "
+                "the scene may have changed since it was captured.\n"
+            )
+
     with tracking_lock:
         result = latest_tracking.copy() if latest_tracking else None
 
     if result is None:
-        return last_observation
+        return freshness + last_observation
 
     frame_size = result.get("frame_size")
 
     if not frame_size:
-        return last_observation
+        return freshness + last_observation
 
     frame_width, frame_height = frame_size
 
     if frame_width <= 0 or frame_height <= 0:
-        return last_observation
+        return freshness + last_observation
 
     x, y, width, height = result["bbox"]
 
@@ -183,7 +215,7 @@ TRACKER RELIABILITY:
   for this selected target.
 """
 
-    return last_observation + "\n" + tracker_observation
+    return freshness + last_observation + "\n" + tracker_observation
 
 
 def tracking_loop():
@@ -676,7 +708,7 @@ def validate_vision_objects(vision_result):
 
 
 def observe(announce=False):
-    global last_observation
+    global last_observation, last_observation_time, last_observation_error
 
     if announce:
         say("\n[ANDY] Looking at Rec Room...")
@@ -699,25 +731,20 @@ You are Andy's visual perception system for Rec Room.
 Analyze the screenshot carefully. Your job is to identify visible objects
 and estimate where they are on the screen.
 
-Return ONLY valid JSON using this exact structure:
+Return ONLY valid JSON using this exact top-level structure:
 
 {
   "scene": "Brief description of the surroundings.",
-  "objects": [
-    {
-      "name": "Bottle",
-      "type": "interactive_object",
-      "visible": true,
-      "bbox": [600, 300, 680, 500],
-      "center": [640, 400],
-      "confidence": 0.90,
-      "details": "A bottle sitting on a desk."
-    }
-  ],
+  "objects": [],
   "players": [],
   "landmarks": [],
   "obstacles": []
 }
+
+For every detected item, include its name, type, visible status, bbox,
+center, confidence, and a brief details string. Populate the arrays only
+with items actually visible in this screenshot. Never copy sample object
+names or coordinates from instructions.
 
 POSITION RULES:
 - The screenshot is 1280 pixels wide and 720 pixels tall.
@@ -798,6 +825,8 @@ Important:
 """
 
         last_observation = combined_observation
+        last_observation_time = time.time()
+        last_observation_error = None
 
         if memory is not None:
             memory.record_observation(combined_observation)
@@ -828,10 +857,12 @@ Important:
         return True
 
     except requests.exceptions.RequestException as error:
+        last_observation_error = str(error)
         say(f"\n[VISION] Ollama request failed: {error}")
         return False
 
     except Exception as error:
+        last_observation_error = str(error)
         say(f"\n[VISION] Observation failed: {error}")
         return False
 
@@ -860,6 +891,12 @@ PERSONALITY:
 YOUR CURRENT ABILITIES:
 - You can receive descriptions of your surroundings.
 - You cannot see the room unless a new observation is provided.
+- The observation freshness header tells you when the last successful
+  screenshot analysis occurred and whether a newer attempt failed.
+- If the latest attempt failed, explicitly tell the operator that your
+  description comes from an older observation. Never imply you just saw
+  the room or that old objects are still present.
+- If no successful observation exists, say you cannot currently see the room.
 
 LATEST VISUAL OBSERVATION:
 {get_current_observation()}
@@ -1559,6 +1596,7 @@ CTRL + ALT + F10       Emergency Stop
 
 def process_message(message):
     global history, notes, last_observation
+    global last_observation_time, last_observation_error
 
     lower = message.lower()
 
@@ -1814,6 +1852,8 @@ def process_message(message):
         history.clear()
         notes.clear()
         last_observation = "Andy has not looked at the room yet."
+        last_observation_time = None
+        last_observation_error = None
         say("[MEMORY] Conversation, facts, and observation cleared.")
         return
 
