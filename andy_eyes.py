@@ -87,7 +87,8 @@ notes = []
 autonomy_stop_event = threading.Event()
 autonomy_thread = None
 
-MAX_AUTONOMOUS_ACTIONS = 10
+# Keep the first autonomy runs short and supervised.
+MAX_AUTONOMOUS_ACTIONS = 3
 
 last_observation = "Andy has not looked at the room yet."
 
@@ -213,7 +214,7 @@ def tracking_loop():
 
 def initialize_controller():
     global safety, hands, stop_event, pause_event, memory
-    
+
     memory = AndyMemory(room_id="dorm_room")
 
     safety = AndySafety()
@@ -460,7 +461,6 @@ def clean_ocr_text(text):
             cleaned_lines.append(line)
 
     return "\n".join(cleaned_lines)
-
 
 
 def parse_rec_room_actions(interaction_text, held_text):
@@ -836,7 +836,6 @@ Important:
         return False
 
 
-
 # ============================================================
 # ANDY'S BRAIN
 # ============================================================
@@ -1001,8 +1000,7 @@ def request_action(goal, cancel_event=None):
 
     memory_context = memory.get_context() if memory else {}
 
-    
-    
+
     action_prompt = """
 You are Andy, an autonomous player in Rec Room.
 
@@ -1197,7 +1195,6 @@ Examples:
 """
 
 
-
     chat_messages = [
         {"role": "system", "content": action_prompt}
     ]
@@ -1292,7 +1289,7 @@ Examples:
             details = {"duration": duration}
             execute = lambda: movement_actions[action](duration)
 
-        
+
         elif action == "hold_interact":
             duration = decision.get("duration")
 
@@ -1408,12 +1405,11 @@ Examples:
 
         say("\n[ANDY] Checking the result of my action...")
 
-        if observe():
-            say("[ANDY] Visual observation updated.")
-        else:
-            say("[VISION] Couldn't update my observation. Keeping my previous view.")
+        if not observe():
+            say("[VISION] Observation failed; ending this action cycle to avoid acting on stale information.")
+            return "observation_failed"
 
-# The game action succeeded, even if vision failed.
+        say("[ANDY] Visual observation updated.")
         return "acted"
 
     except (ValueError, TypeError, json.JSONDecodeError) as error:
@@ -1425,20 +1421,24 @@ Examples:
         return "error"
 
 
-
 # ============================================================
 # ANDY'S AUTONOMOUS MODE
 # ============================================================
 
 
-
 def autonomous_loop(goal):
-    say("\n[AUTONOMY] Andy is now autonomous.")
+    say("\n[AUTONOMY] Preparing supervised autonomy.")
     say(f"[AUTONOMY] Goal: {goal}")
+
+    # Always make a fresh observation before the first autonomous decision.
+    if not observe(announce=True):
+        say("[AUTONOMY] Could not get a fresh observation. Session not started.")
+        return
 
     if memory is not None:
         memory.set_goal(goal)
 
+    say("[AUTONOMY] Andy is now autonomous.")
     completed_actions = 0
 
     try:
@@ -1529,26 +1529,28 @@ def show_help():
     say("""
 [ANDY COMMANDS]
 
-/look              Ask Andy to inspect Rec Room
-/remember <fact>   Save an important fact for this session
-/status            Show Andy's current status
-/pause             Pause Andy
-/resume            Resume Andy
-/clear             Clear conversation and saved facts
-/help              Show this help
-/room              Show current room
-/room <name>       Switch room memory
-/look              Inspect and describe surroundings
-/memory            Inspect stored memory
-/autonomy on <goal>Start autonomous mode
-/autonomy off      Stop autonomous mode
-/act <goal>        Ask Andy to perform one action
-/quit              Shut down Andy
-HOTKEYS:
-CTRL + ALT + F9    Pause / Resume
-CTRL + ALT + F10   Emergency Stop
-""")
+/look                  Inspect the current Rec Room scene
+/act <goal>            Perform one requested action
+/autonomy on <goal>    Start supervised autonomy (3-action limit)
+/autonomy off          Stop the autonomous session
+/track select <name>   Select and track an on-screen object
+/track stop            Stop object tracking
+/align                 Align with the currently supported test target
+/remember <fact>       Save a fact for this session
+/memory                Inspect stored memory
+/room                  Show the current room
+/room <name>           Switch room memory
+/status                Show Andy's current status
+/pause                 Pause Andy
+/resume                Resume Andy
+/clear                 Clear conversation and saved facts
+/help                  Show this help
+/quit                  Shut down Andy
 
+HOTKEYS:
+CTRL + ALT + F9        Pause / Resume
+CTRL + ALT + F10       Emergency Stop
+""")
 
 
 def process_message(message):
@@ -1817,7 +1819,6 @@ def process_message(message):
         return
 
     talk_to_brain(message)
-
 
 
 # ============================================================
