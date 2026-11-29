@@ -135,6 +135,11 @@ def get_current_observation():
             "No successful visual observation has been recorded yet. "
             "You cannot describe the current room from visual evidence.\n"
         )
+        if last_observation_error:
+            freshness += (
+                "The most recent observation attempt FAILED, and there is "
+                "no older successful visual observation to fall back on.\\n"
+            )
     else:
         age = max(0.0, time.time() - last_observation_time)
         freshness = (
