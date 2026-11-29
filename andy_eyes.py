@@ -530,18 +530,23 @@ def read_rec_room_ui(screenshot):
             return round(value * height / reference_height)
 
         # Exact regions measured by the user.
+        # The right-side object help panel can contain several stacked
+        # prompts (for example Aim, Shoot, and Drop). Extend the crop
+        # downward so lower actions are not clipped.
         held_region = screenshot.crop((
             scale_x(2210),
             scale_y(1018),
             scale_x(2489),
-            scale_y(1174)
+            scale_y(1400)
         ))
 
+        # Middle-screen interaction hints can also wrap onto multiple
+        # lines, so capture a taller area around the prompt.
         interaction_region = screenshot.crop((
             scale_x(1169),
-            scale_y(937),
+            scale_y(900),
             scale_x(1393),
-            scale_y(985)
+            scale_y(1060)
         ))
 
         def recognize(region):
