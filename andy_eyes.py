@@ -565,7 +565,6 @@ def interaction_authorization(action, decision):
     ui = latest_ui_ocr_data or {}
     middle_prompts = ui.get("available_interactions", [])
     side_prompts = ui.get("available_actions", [])
-    middle_text = ui.get("middle_ui", "")
     right_text = ui.get("right_ui", "")
 
     has_middle_prompt = bool(middle_prompts)
@@ -585,7 +584,7 @@ def interaction_authorization(action, decision):
         "interact", "hold_interact", "primary_action", "hold_primary_action"
     }:
         # Drinking is a special F-key hold, regardless of the model's choice.
-        decision["duration"] = max(1.5, float(decision.get("duration", 0) or 0))
+        decision["duration"] = 1.5
         decision.pop("dx", None)
         decision.pop("dy", None)
         decision.pop("degrees", None)
