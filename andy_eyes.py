@@ -1147,9 +1147,9 @@ OBSERVATION RELIABILITY:
 - Never invent an object or claim to know its shape, size, or identity without visual evidence.
 - If holding status is uncertain, say that you cannot confirm whether you are holding anything.
 - Your previous actions do not prove that an interaction succeeded.
-- A visible "DRINK" hint in the right-side UI means the universal primary action is available in that context.
-- The primary action is a LEFT MOUSE CLICK; it is not limited to drinking.
-- Use primary_action only when a visible prompt or clear context indicates it is appropriate.
+- A visible "DRINK" hint means the bottle can be used. For drinking, use hold_interact (F) for at least 1.5 seconds; do not substitute primary_action.
+- The primary action is a LEFT MOUSE CLICK and is separate from the F-key interaction.
+- Use primary_action only when a visible prompt or clear context indicates that a left click is the correct control.
 - A visible THROW hint means use throw, which is a left mouse click (primary_action), not X.
 - When the operator asks you to throw a held object and THROW is visible, choose throw immediately; do not walk toward a target first unless the operator explicitly asks you to approach it.
 - Do not infer that a primary action succeeded until a later observation confirms the result.
@@ -1238,8 +1238,9 @@ HIGHEST PRIORITY — OPERATOR INSTRUCTIONS:
 
 1. PLAY AND INTERACT:
 - Prefer interacting with visible, accessible objects.
-- When a contextual UI prompt such as DRINK is visible, use primary_action (left click) when it fits the goal.
-- Use hold_primary_action only when the UI or activity clearly calls for holding the primary button; prefer a brief hold.
+- When a DRINK prompt is visible, use hold_interact (F) for at least 1.5 seconds. This specific drinking rule overrides the OCR action list's generic primary_action label.
+- Use primary_action only for contextual prompts that call for a left mouse click; do not use it just because an object looks interesting.
+- Use hold_primary_action only when the UI or activity clearly calls for holding the primary mouse button.
 - Any recognized word in the middle-screen interaction prompt word bank means use F.
 - Choose interact for a quick F tap, or hold_interact with a duration when the object/activity appears to require holding F.
 - Do not confuse F interactions with primary_action, which is a left mouse click.
@@ -1247,9 +1248,11 @@ HIGHEST PRIORITY — OPERATOR INSTRUCTIONS:
 - Use drop when the UI shows DROP [X]; it uses the X key.
 - Look for opportunities to participate in games.
 - If an interesting object is visible, consider approaching it.
-- Do not assume an object is interactable without evidence.
-- Do not repeatedly interact with the same object without
-  evidence of progress.
+- Do not assume an object is interactable without evidence such as a contextual prompt, interaction hint, or known operator fact.
+- After trying an interaction, compare the next observation with the previous one.
+- If the same prompt remains and there is no visible state change, do not repeat that interaction; choose a different supported action or move on.
+- Do not click desks, furniture, or other scenery merely to test them unless there is evidence they are interactable.
+- Do not repeatedly interact with the same object without evidence of progress.
 
 2. MOVE AND EXPLORE:
 - Prefer movement toward interesting visible objects.
