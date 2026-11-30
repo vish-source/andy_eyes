@@ -776,34 +776,85 @@ IMPORTANT:
 Return JSON only. No Markdown fences or additional commentary.
 """
 
-        vision_result = ollama_chat(
-            VISION_MODEL,
-            [{
-                "role": "user",
-                "content": vision_prompt,
-                "images": [encoded_image]
-            }],
-            VISION_TIMEOUT,
-            options={
-                "temperature": 0.2,
-                "num_predict": 1000
-            }
-        )
+        vision_messages = [{
+            "role": "user",
+            "content": vision_prompt,
+            "images": [encoded_image]
+        }]
 
-        say("\n[NAVIGATION DEBUG]")
-        try:
-            vision_data = json.loads(vision_result)
+        vision_data = None
+        vision_result = ""
 
-            for obj in vision_data.get("objects", []):
+        # One initial response plus at most two retries. Keep the same
+        # screenshot so every attempt describes the same scene.
+        for attempt in range(1, 4):
+            vision_result = ollama_chat(
+                VISION_MODEL,
+                vision_messages,
+                VISION_TIMEOUT,
+                options={
+                    "temperature": 0.1,
+                    "num_predict": 1400
+                }
+            )
+
+            try:
+                parsed = json.loads(vision_result)
+
+                if not isinstance(parsed, dict):
+                    raise ValueError("Top-level response must be a JSON object.")
+
+                if not isinstance(parsed.get("objects"), list):
+                    raise ValueError("'objects' must be a JSON array.")
+
+                for key in ("players", "landmarks", "obstacles"):
+                    if key in parsed and not isinstance(parsed[key], list):
+                        raise ValueError(f"'{key}' must be a JSON array.")
+
+                vision_data = parsed
+                break
+
+            except (json.JSONDecodeError, ValueError) as error:
                 say(
-                    f"{obj.get('name')}: "
-                    f"center={obj.get('center')}, "
-                    f"bbox={obj.get('bbox')}, "
-                    f"confidence={obj.get('confidence')}"
+                    f"[NAVIGATION] Invalid JSON "
+                    f"(attempt {attempt}/3): {error}"
                 )
 
-        except (json.JSONDecodeError, AttributeError) as error:
-            say(f"Could not parse navigation data: {error}")
+                if attempt < 3:
+                    vision_messages.extend([
+                        {"role": "assistant", "content": vision_result},
+                        {
+                            "role": "user",
+                            "content": (
+                                "Your previous response was not valid complete JSON. "
+                                "Analyze the same screenshot again and return ONLY one "
+                                "complete, syntactically valid JSON object. Do not use "
+                                "Markdown fences or commentary. Keep the required keys: "
+                                "scene, objects, players, landmarks, obstacles. "
+                                "Use empty arrays when necessary. Do not truncate the response."
+                            ),
+                            "images": [encoded_image]
+                        }
+                    ])
+
+        if vision_data is None:
+            last_observation_error = "Navigation JSON remained invalid after 3 attempts."
+            say(
+                "[NAVIGATION] Failed to obtain valid JSON after 3 attempts. "
+                "This observation is rejected."
+            )
+            return False
+
+        say("\n[NAVIGATION DEBUG]")
+        for obj in vision_data.get("objects", []):
+            if not isinstance(obj, dict):
+                continue
+            say(
+                f"{obj.get('name')}: "
+                f"center={obj.get('center')}, "
+                f"bbox={obj.get('bbox')}, "
+                f"confidence={obj.get('confidence')}"
+            )
 
         # Combine visual understanding and OCR evidence.
         combined_observation = f"""
