@@ -879,7 +879,15 @@ Important:
 def build_system_prompt():
     note_text = "\n".join(
         f"- {note}" for note in notes
-    ) or "No additional facts supplied yet."
+    ) or "No session facts supplied yet."
+
+    permanent_facts = (
+        memory.get_operator_facts()
+        if memory is not None else []
+    )
+    permanent_text = "\n".join(
+        f"- {fact}" for fact in permanent_facts
+    ) or "No permanent operator facts saved yet."
 
     return f"""
 You are Andy, an AI inhabiting the Rec Room environment.
@@ -906,8 +914,15 @@ YOUR CURRENT ABILITIES:
 LATEST VISUAL OBSERVATION:
 {get_current_observation()}
 
-OPERATOR-PROVIDED FACTS:
+SESSION FACTS (cleared when Andy restarts):
 {note_text}
+
+PERMANENT OPERATOR FACTS (persist across restarts and rooms):
+{permanent_text}
+
+Treat operator-provided facts as authoritative corrections to visual guesses.
+Do not repeatedly test an object or feature that the operator has identified
+as non-interactable or unavailable.
 
 IMPORTANT:
 - The operator knows the environment better than you.
@@ -1041,6 +1056,9 @@ def request_action(goal, cancel_event=None):
         return "cancelled"
 
     memory_context = memory.get_context() if memory else {}
+    # Session facts live in this process; persistent facts are supplied by
+    # AndyMemory. Both must reach autonomous decisions, not just chat replies.
+    memory_context["session_operator_facts"] = list(notes)
 
 
     action_prompt = """
@@ -1122,6 +1140,13 @@ LATEST VISUAL OBSERVATION:
 
 CURRENT MEMORY:
 """ + json.dumps(memory_context, indent=2) + """
+
+OPERATOR KNOWLEDGE:
+- Session and permanent operator facts are explicit corrections from the operator.
+- Treat these facts as authoritative, including corrections about whether objects
+  are interactable.
+- Do not waste actions testing objects the operator has identified as non-interactable.
+- If a fact conflicts with a visual guess, trust the operator's fact.
 
 AVAILABLE ACTIONS:
 move_forward
@@ -1582,7 +1607,8 @@ def show_help():
 /track select <name>   Select and track an on-screen object
 /track stop            Stop object tracking
 /align                 Align with the currently supported test target
-/remember <fact>       Save a fact for this session
+/remember <fact>       Remember a fact until Andy restarts
+/remember_forever <fact> Save a fact permanently across restarts and rooms
 /memory                Inspect stored memory
 /room                  Show the current room
 /room <name>           Switch room memory
@@ -1781,13 +1807,26 @@ def process_message(message):
 
         return
 
+    if lower.startswith("/remember_forever "):
+        fact = message[len("/remember_forever "):].strip()
+
+        if not fact:
+            say("[MEMORY] Provide a fact to save permanently.")
+        elif memory is None:
+            say("[MEMORY] Memory system is not initialized.")
+        elif memory.add_operator_fact(fact):
+            say("[MEMORY] Saved permanently across restarts and rooms.")
+        else:
+            say("[MEMORY] That permanent fact is already saved.")
+        return
+
     if lower.startswith("/remember "):
         fact = message[len("/remember "):].strip()
 
         if fact:
             notes.append(fact)
             notes = notes[-MAX_NOTES:]
-            say("[MEMORY] Saved for this session.")
+            say("[MEMORY] Saved for this session; it will be cleared when Andy restarts.")
         return
 
     if lower == "/memory":
@@ -1811,6 +1850,8 @@ def process_message(message):
             say(f"Interesting objects: {data.get('interesting_objects', [])}")
             say(f"Known room objects: {data.get('known_room_objects', [])}")
             say(f"Room notes: {data.get('room_notes', [])}")
+            say(f"Session operator facts: {notes}")
+            say(f"Permanent operator facts: {data.get('permanent_operator_facts', [])}")
             say(f"Object tracking: {tracking_summary()}")
             say("\n[LONG-TERM MEMORY]")
             say(f"Saved observations: {status.get('saved_observations', 'Unknown')}")
