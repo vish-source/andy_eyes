@@ -94,6 +94,16 @@ last_observation = "Andy has not looked at the room yet."
 last_observation_time = None
 last_observation_error = None
 
+# Latest OCR from the same screenshot as the current visual observation.
+# Interaction actions are authorized only by these explicit UI prompts.
+latest_ui_ocr_data = {
+    "middle_ui": "",
+    "right_ui": "",
+    "available_interactions": [],
+    "available_actions": [],
+    "holding_confirmed": False,
+}
+
 safety = None
 hands = None
 
@@ -550,6 +560,57 @@ def parse_rec_room_actions(interaction_text, held_text):
     }
 
 
+def interaction_authorization(action, decision):
+    """Enforce UI-prompt authorization for every interaction control."""
+    ui = latest_ui_ocr_data or {}
+    middle_prompts = ui.get("available_interactions", [])
+    side_prompts = ui.get("available_actions", [])
+    middle_text = ui.get("middle_ui", "")
+    right_text = ui.get("right_ui", "")
+
+    has_middle_prompt = bool(middle_prompts)
+    has_side_prompt = bool(side_prompts)
+    drink_prompt = bool(re.search(r"\\bDRINK\\b", right_text, re.IGNORECASE))
+
+    interaction_actions = {
+        "interact", "hold_interact",
+        "primary_action", "hold_primary_action",
+        "throw", "drop",
+    }
+
+    if action not in interaction_actions:
+        return action, decision
+
+    if drink_prompt and action in {
+        "interact", "hold_interact", "primary_action", "hold_primary_action"
+    }:
+        # Drinking is a special F-key hold, regardless of the model's choice.
+        decision["duration"] = max(1.5, float(decision.get("duration", 0) or 0))
+        decision.pop("dx", None)
+        decision.pop("dy", None)
+        decision.pop("degrees", None)
+        say("[ACTION GUARD] DRINK prompt detected: enforcing hold_interact for 1.5 seconds.")
+        return "hold_interact", decision
+
+    if action in {"interact", "hold_interact"} and not has_middle_prompt:
+        raise ValueError(
+            "F-key interaction rejected: no recognized interaction prompt in the middle UI."
+        )
+
+    if action in {"primary_action", "hold_primary_action", "throw", "drop"} and not has_side_prompt:
+        raise ValueError(
+            "Primary/held-object action rejected: no recognized action prompt in the right-side UI."
+        )
+
+    if action == "throw" and not re.search(r"\\bTHROW\\b", right_text, re.IGNORECASE):
+        raise ValueError("Throw rejected: no THROW prompt is visible in the right-side UI.")
+
+    if action == "drop" and not re.search(r"\\bDROP\\b", right_text, re.IGNORECASE):
+        raise ValueError("Drop rejected: no DROP prompt is visible in the right-side UI.")
+
+    return action, decision
+
+
 def read_rec_room_ui(screenshot):
     """Read only the two measured Rec Room UI hint regions."""
 
@@ -714,6 +775,7 @@ def validate_vision_objects(vision_result):
 
 def observe(announce=False):
     global last_observation, last_observation_time, last_observation_error
+    global latest_ui_ocr_data
 
     if announce:
         say("\n[ANDY] Looking at Rec Room...")
@@ -727,8 +789,10 @@ def observe(announce=False):
             io.BytesIO(screenshot_bytes)
         ).convert("RGB")
 
-        # Run OCR independently of the vision model.
+        # Run OCR independently of the vision model. These prompts are
+        # the authority for deciding whether interaction controls are available.
         ocr_data = read_rec_room_ui(screenshot)
+        latest_ui_ocr_data = ocr_data
 
         vision_prompt = """
 You are Andy's visual perception system for Rec Room.
@@ -1248,7 +1312,9 @@ HIGHEST PRIORITY — OPERATOR INSTRUCTIONS:
 - Use drop when the UI shows DROP [X]; it uses the X key.
 - Look for opportunities to participate in games.
 - If an interesting object is visible, consider approaching it.
-- Do not assume an object is interactable without evidence such as a contextual prompt, interaction hint, or known operator fact.
+- Never interact with an object unless the current screenshot's middle-screen or right-side UI explicitly displays a recognized prompt authorizing that control.
+- Object appearance, proximity, memory, or a guess that something is interactive is NOT sufficient authorization.
+- The code enforces this rule; choose movement or observation instead when no prompt is visible.
 - After trying an interaction, compare the next observation with the previous one.
 - If the same prompt remains and there is no visible state change, do not repeat that interaction; choose a different supported action or move on.
 - Do not click desks, furniture, or other scenery merely to test them unless there is evidence they are interactable.
@@ -1376,6 +1442,10 @@ Examples:
 
         if not isinstance(reason, str):
             raise ValueError("Invalid action reason.")
+
+        # Hard safety gate: no interaction control is executed unless the
+        # latest screenshot's middle or right-side OCR shows its prompt.
+        action, decision = interaction_authorization(action, decision)
 
         if action == "no_action":
             if set(decision) - {"action", "reason"}:
