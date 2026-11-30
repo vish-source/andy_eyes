@@ -1413,12 +1413,12 @@ Examples:
     current_ui = latest_ui_ocr_data or {}
     live_context = get_current_observation()
     action_context = (
-        f"\\n\\n[CURRENT REC ROOM OBSERVATION]\\n{live_context}"
-        f"\\n\\n[AVAILABLE UI ACTIONS]\\n"
+        f"\n\n[CURRENT REC ROOM OBSERVATION]\n{live_context}"
+        f"\n\n[AVAILABLE UI ACTIONS]\n"
         f"Middle-screen F interactions: {current_ui.get('available_interactions', [])}"
-        f"\\nRight-side actions: {current_ui.get('available_actions', [])}"
-        f"\\nConfirmed holding: {current_ui.get('holding_confirmed', False)}"
-        "\\nChoose only from actions supported by this live UI evidence. "
+        f"\nRight-side actions: {current_ui.get('available_actions', [])}"
+        f"\nConfirmed holding: {current_ui.get('holding_confirmed', False)}"
+        "\nChoose only from actions supported by this live UI evidence. "
         "If DRINK and DROP (X) are both listed, both are available; DRINK uses "
         "hold_primary_action (left mouse), while DROP uses drop (X)."
     )
