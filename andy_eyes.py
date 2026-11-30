@@ -560,8 +560,8 @@ def parse_rec_room_actions(interaction_text, held_text):
     }
 
 
-def interaction_authorization(action, decision):
-    """Enforce UI-prompt authorization for every interaction control."""
+def interaction_authorization(action, decision, reason):
+    """Enforce prompt-specific authorization for every interaction control."""
     ui = latest_ui_ocr_data or {}
     middle_prompts = ui.get("available_interactions", [])
     side_prompts = ui.get("available_actions", [])
@@ -570,6 +570,9 @@ def interaction_authorization(action, decision):
     has_middle_prompt = bool(middle_prompts)
     has_side_prompt = bool(side_prompts)
     drink_prompt = bool(re.search(r"\bDRINK\b", right_text, re.IGNORECASE))
+    drink_intent = bool(
+        re.search(r"\b(drink|drinking|sip|beverage)\b", reason, re.IGNORECASE)
+    )
 
     interaction_actions = {
         "interact", "hold_interact",
@@ -580,25 +583,31 @@ def interaction_authorization(action, decision):
     if action not in interaction_actions:
         return action, decision
 
-    if drink_prompt and action in {
+    # A DRINK hint is not permission to press F for an unrelated target.
+    # Only convert an action when Andy's stated intent is actually drinking.
+    if drink_prompt and drink_intent and action in {
         "interact", "hold_interact", "primary_action", "hold_primary_action"
     }:
-        # Drinking is a special F-key hold, regardless of the model's choice.
         decision["duration"] = 1.5
         decision.pop("dx", None)
         decision.pop("dy", None)
         decision.pop("degrees", None)
-        say("[ACTION GUARD] DRINK prompt detected: enforcing hold_interact for 1.5 seconds.")
+        say("[ACTION GUARD] Drinking intent and DRINK prompt confirmed: enforcing hold_interact for 1.5 seconds.")
         return "hold_interact", decision
 
     if action in {"interact", "hold_interact"} and not has_middle_prompt:
         raise ValueError(
-            "F-key interaction rejected: no recognized interaction prompt in the middle UI."
+            "F-key interaction rejected: no recognized interaction prompt in the middle UI. A side DRINK hint does not authorize unrelated F-key interactions."
         )
 
     if action in {"primary_action", "hold_primary_action", "throw", "drop"} and not has_side_prompt:
         raise ValueError(
             "Primary/held-object action rejected: no recognized action prompt in the right-side UI."
+        )
+
+    if action in {"primary_action", "hold_primary_action"} and drink_prompt:
+        raise ValueError(
+            "Left-click rejected: the only matching side prompt is DRINK, which requires an intentional F-key hold."
         )
 
     if action == "throw" and not re.search(r"\bTHROW\b", right_text, re.IGNORECASE):
@@ -1301,7 +1310,7 @@ HIGHEST PRIORITY — OPERATOR INSTRUCTIONS:
 
 1. PLAY AND INTERACT:
 - Prefer interacting with visible, accessible objects.
-- When a DRINK prompt is visible, use hold_interact (F) for at least 1.5 seconds. This specific drinking rule overrides the OCR action list's generic primary_action label.
+- When you decide to drink and a DRINK prompt is visible, use hold_interact (F) for at least 1.5 seconds. The mere presence of DRINK does not mean you should interact with an unrelated object; state a drinking intent in your reason.
 - Use primary_action only for contextual prompts that call for a left mouse click; do not use it just because an object looks interesting.
 - Use hold_primary_action only when the UI or activity clearly calls for holding the primary mouse button.
 - Any recognized word in the middle-screen interaction prompt word bank means use F.
@@ -1444,7 +1453,7 @@ Examples:
 
         # Hard safety gate: no interaction control is executed unless the
         # latest screenshot's middle or right-side OCR shows its prompt.
-        action, decision = interaction_authorization(action, decision)
+        action, decision = interaction_authorization(action, decision, reason)
 
         if action == "no_action":
             if set(decision) - {"action", "reason"}:
