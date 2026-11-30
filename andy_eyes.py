@@ -786,7 +786,7 @@ Return JSON only. No Markdown fences or additional commentary.
             VISION_TIMEOUT,
             options={
                 "temperature": 0.2,
-                "num_predict": 550
+                "num_predict": 1000
             }
         )
 
