@@ -1607,7 +1607,7 @@ def show_help():
 /track select <name>   Select and track an on-screen object
 /track stop            Stop object tracking
 /align                 Align with the currently supported test target
-/remember <fact>       Remember a fact until Andy restarts
+/remember <fact>       Remember until restart or /clear
 /remember_forever <fact> Save a fact permanently across restarts and rooms
 /memory                Inspect stored memory
 /room                  Show the current room
