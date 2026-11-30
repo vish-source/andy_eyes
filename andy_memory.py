@@ -115,6 +115,34 @@ class AndyMemory:
             )
             # Older profile files predate operator_facts.
             self.profile.setdefault("operator_facts", [])
+
+            # Migrate the old DRINK mapping to the operator's corrected control.
+            # DRINK is a right-side primary action (left mouse), never F.
+            legacy_drink_fact = (
+                "When an action requires drinking, use hold_interact "
+                "for at least 1.5 seconds."
+            )
+            corrected_drink_fact = (
+                "When drinking, use hold_primary_action (left mouse button) "
+                "for at least 1.5 seconds; do not use F."
+            )
+            migrated = False
+            facts = self.profile.get("operator_facts", [])
+            if isinstance(facts, list):
+                for item in facts:
+                    if (
+                        isinstance(item, dict)
+                        and isinstance(item.get("fact"), str)
+                        and item["fact"].strip().casefold()
+                        == legacy_drink_fact.casefold()
+                    ):
+                        item["fact"] = corrected_drink_fact
+                        item["updated_at"] = timestamp()
+                        migrated = True
+
+            if migrated:
+                self.save_global_memory()
+                print("[MEMORY] Migrated outdated DRINK control fact to left mouse.")
             print("[MEMORY] Global memory loaded.")
 
     def save_room(self):
