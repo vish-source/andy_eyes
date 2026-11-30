@@ -569,7 +569,7 @@ def interaction_authorization(action, decision):
 
     has_middle_prompt = bool(middle_prompts)
     has_side_prompt = bool(side_prompts)
-    drink_prompt = bool(re.search(r"\\bDRINK\\b", right_text, re.IGNORECASE))
+    drink_prompt = bool(re.search(r"\bDRINK\b", right_text, re.IGNORECASE))
 
     interaction_actions = {
         "interact", "hold_interact",
@@ -601,10 +601,10 @@ def interaction_authorization(action, decision):
             "Primary/held-object action rejected: no recognized action prompt in the right-side UI."
         )
 
-    if action == "throw" and not re.search(r"\\bTHROW\\b", right_text, re.IGNORECASE):
+    if action == "throw" and not re.search(r"\bTHROW\b", right_text, re.IGNORECASE):
         raise ValueError("Throw rejected: no THROW prompt is visible in the right-side UI.")
 
-    if action == "drop" and not re.search(r"\\bDROP\\b", right_text, re.IGNORECASE):
+    if action == "drop" and not re.search(r"\bDROP\b", right_text, re.IGNORECASE):
         raise ValueError("Drop rejected: no DROP prompt is visible in the right-side UI.")
 
     return action, decision
