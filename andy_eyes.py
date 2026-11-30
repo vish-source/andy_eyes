@@ -1705,11 +1705,22 @@ Examples:
                 execute = lambda: hands.turn_right(degrees)
 
         elif action in simple_actions:
-            if any(
-                field in decision
-                for field in ("duration", "dx", "dy", "degrees")
-            ):
-                raise ValueError("Unexpected parameters for simple action.")
+            # Simple controls (DROP, THROW, quick F, waves, etc.) do not use
+            # movement/look/hold parameters. Small-model JSON sometimes adds
+            # an irrelevant duration; discard it safely rather than ending
+            # autonomy before a valid, UI-authorized action can execute.
+            unused_fields = [
+                field for field in ("duration", "dx", "dy", "degrees")
+                if field in decision
+            ]
+            if unused_fields:
+                say(
+                    f"[ACTION FORMAT] {action} included unused parameters "
+                    f"{ {field: decision[field] for field in unused_fields} }; "
+                    "ignoring them for this simple action."
+                )
+                for field in unused_fields:
+                    decision.pop(field, None)
 
             execute = simple_actions[action]
 
