@@ -776,25 +776,44 @@ IMPORTANT:
 Return JSON only. No Markdown fences or additional commentary.
 """
 
-        vision_messages = [{
-            "role": "user",
-            "content": vision_prompt,
-            "images": [encoded_image]
-        }]
-
         vision_data = None
         vision_result = ""
 
-        # One initial response plus at most two retries. Keep the same
-        # screenshot so every attempt describes the same scene.
+        # One initial response plus at most two retries. Each attempt is a
+        # fresh, compact request with the same screenshot. Do not resend
+        # malformed model output or accumulate duplicate image payloads.
         for attempt in range(1, 4):
+            if attempt == 1:
+                attempt_prompt = vision_prompt
+            else:
+                attempt_prompt = """
+Analyze the attached Rec Room screenshot again. Return ONLY one complete,
+valid JSON object with exactly these top-level keys:
+{
+  "scene": "brief description",
+  "objects": [],
+  "players": [],
+  "landmarks": [],
+  "obstacles": []
+}
+For each item include name, type, visible, bbox, center, confidence, details.
+Coordinates use the 1280x720 image. Use empty arrays when appropriate.
+Keep details concise. Do not duplicate the same object across categories
+unless it is genuinely an obstacle. No Markdown, no commentary, no trailing
+commas. Ensure every bracket and quote is closed before finishing.
+"""
+
             vision_result = ollama_chat(
                 VISION_MODEL,
-                vision_messages,
+                [{
+                    "role": "user",
+                    "content": attempt_prompt,
+                    "images": [encoded_image]
+                }],
                 VISION_TIMEOUT,
                 options={
                     "temperature": 0.1,
-                    "num_predict": 1400
+                    "num_predict": 1800
                 }
             )
 
@@ -821,21 +840,7 @@ Return JSON only. No Markdown fences or additional commentary.
                 )
 
                 if attempt < 3:
-                    vision_messages.extend([
-                        {"role": "assistant", "content": vision_result},
-                        {
-                            "role": "user",
-                            "content": (
-                                "Your previous response was not valid complete JSON. "
-                                "Analyze the same screenshot again and return ONLY one "
-                                "complete, syntactically valid JSON object. Do not use "
-                                "Markdown fences or commentary. Keep the required keys: "
-                                "scene, objects, players, landmarks, obstacles. "
-                                "Use empty arrays when necessary. Do not truncate the response."
-                            ),
-                            "images": [encoded_image]
-                        }
-                    ])
+                    say("[NAVIGATION] Retrying with a fresh request and the same screenshot.")
 
         if vision_data is None:
             last_observation_error = "Navigation JSON remained invalid after 3 attempts."
