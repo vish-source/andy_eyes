@@ -88,7 +88,7 @@ autonomy_stop_event = threading.Event()
 autonomy_thread = None
 
 # Keep the first autonomy runs short and supervised.
-MAX_AUTONOMOUS_ACTIONS = 3
+MAX_AUTONOMOUS_ACTIONS = 20
 
 last_observation = "Andy has not looked at the room yet."
 last_observation_time = None
@@ -1582,7 +1582,7 @@ Examples:
 
         # An empty Ollama response or malformed model JSON should not
         # immediately terminate autonomy. Retry once with a fresh request.
-        for attempt in range(1, 3):
+        for attempt in range(1, 5):
             try:
                 raw = ollama_chat(
                     BRAIN_MODEL,
@@ -1620,9 +1620,9 @@ Examples:
                 last_parse_error = error
                 say(
                     f"[BRAIN] Invalid or empty response "
-                    f"(attempt {attempt}/2): {error}"
+                    f"(attempt {attempt}/4): {error}"
                 )
-                if attempt < 2:
+                if attempt < 4:
                     say("[BRAIN] Retrying with a fresh planning request.")
                     continue
                 raise
@@ -1651,7 +1651,7 @@ Examples:
         except ValueError as guard_error:
             # A rejected proposal is not a fatal autonomy error. Give Andy a
             # bounded chance to reconsider using the exact rejection feedback.
-            if replan_attempt < 2:
+            if replan_attempt < 4:
                 rejected_action = str(action)
                 feedback = (
                     f"Action '{rejected_action}' was rejected by the UI safety "
@@ -1661,7 +1661,7 @@ Examples:
                 )
                 say(
                     f"[AUTONOMY] Action '{rejected_action}' was rejected. "
-                    f"Replanning ({replan_attempt + 1}/2) instead of stopping."
+                    f"Replanning ({replan_attempt + 1}/4) instead of stopping."
                 )
                 return request_action(
                     goal,
@@ -2301,7 +2301,7 @@ def process_message(message):
 
 def main():
     say("=============================================")
-    say("       ANDY EMBODIED AI v0.3")
+    say("       ANDY EMBODIED AI v1.0")
     say("       SEPARATE BRAIN + VISION")
     say("=============================================")
     say(f"Brain: {BRAIN_MODEL}")
