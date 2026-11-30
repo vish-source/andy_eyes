@@ -569,9 +569,9 @@ def interaction_authorization(action, decision, reason):
 
     has_middle_prompt = bool(middle_prompts)
     has_side_prompt = bool(side_prompts)
-    drink_prompt = bool(re.search(r"\bDRINK\b", right_text, re.IGNORECASE))
+    drink_prompt = bool(re.search(r"\\bDRINK\\b", right_text, re.IGNORECASE))
     drink_intent = bool(
-        re.search(r"\b(drink|drinking|sip|beverage)\b", reason, re.IGNORECASE)
+        re.search(r"\\b(drink|drinking|sip|beverage)\\b", reason, re.IGNORECASE)
     )
 
     interaction_actions = {
@@ -583,21 +583,21 @@ def interaction_authorization(action, decision, reason):
     if action not in interaction_actions:
         return action, decision
 
-    # A DRINK hint is not permission to press F for an unrelated target.
-    # Only convert an action when Andy's stated intent is actually drinking.
+    # DRINK is a right-side primary action: hold left mouse, never F.
+    # Require explicit drinking intent so the hint cannot trigger on its own.
     if drink_prompt and drink_intent and action in {
-        "interact", "hold_interact", "primary_action", "hold_primary_action"
+        "primary_action", "hold_primary_action"
     }:
         decision["duration"] = 1.5
         decision.pop("dx", None)
         decision.pop("dy", None)
         decision.pop("degrees", None)
-        say("[ACTION GUARD] Drinking intent and DRINK prompt confirmed: enforcing hold_interact for 1.5 seconds.")
-        return "hold_interact", decision
+        say("[ACTION GUARD] Drinking intent and DRINK prompt confirmed: enforcing left-click hold for 1.5 seconds.")
+        return "hold_primary_action", decision
 
     if action in {"interact", "hold_interact"} and not has_middle_prompt:
         raise ValueError(
-            "F-key interaction rejected: no recognized interaction prompt in the middle UI. A side DRINK hint does not authorize unrelated F-key interactions."
+            "F-key interaction rejected: no recognized interaction prompt in the middle UI."
         )
 
     if action in {"primary_action", "hold_primary_action", "throw", "drop"} and not has_side_prompt:
@@ -607,13 +607,15 @@ def interaction_authorization(action, decision, reason):
 
     if action in {"primary_action", "hold_primary_action"} and drink_prompt:
         raise ValueError(
-            "Left-click rejected: the only matching side prompt is DRINK, which requires an intentional F-key hold."
+            "Left-click rejected: DRINK is visible but Andy did not state a drinking intent."
         )
 
-    if action == "throw" and not re.search(r"\bTHROW\b", right_text, re.IGNORECASE):
+    if action == "throw" and not re.search(r"\\bTHROW\\b", right_text, re.IGNORECASE):
         raise ValueError("Throw rejected: no THROW prompt is visible in the right-side UI.")
 
-    if action == "drop" and not re.search(r"\bDROP\b", right_text, re.IGNORECASE):
+    # DROP [X] is checked independently and remains valid even when DRINK
+    # or another primary-action prompt is also present in the right-side UI.
+    if action == "drop" and not re.search(r"\\bDROP\\b", right_text, re.IGNORECASE):
         raise ValueError("Drop rejected: no DROP prompt is visible in the right-side UI.")
 
     return action, decision
@@ -1219,8 +1221,9 @@ OBSERVATION RELIABILITY:
 - Never invent an object or claim to know its shape, size, or identity without visual evidence.
 - If holding status is uncertain, say that you cannot confirm whether you are holding anything.
 - Your previous actions do not prove that an interaction succeeded.
-- A visible "DRINK" hint means the bottle can be used. For drinking, use hold_interact (F) for at least 1.5 seconds; do not substitute primary_action.
-- The primary action is a LEFT MOUSE CLICK and is separate from the F-key interaction.
+- A visible right-side "DRINK" hint means the bottle can be used. For drinking, use hold_primary_action (left mouse button) for at least 1.5 seconds; do not use F.
+- The primary action is a LEFT MOUSE CLICK and is separate from the middle-screen F-key interaction.
+- A visible right-side "DROP [X]" hint authorizes drop (X). Keep this action available even when other right-side prompts, including DRINK, are also visible.
 - Use primary_action only when a visible prompt or clear context indicates that a left click is the correct control.
 - A visible THROW hint means use throw, which is a left mouse click (primary_action), not X.
 - When the operator asks you to throw a held object and THROW is visible, choose throw immediately; do not walk toward a target first unless the operator explicitly asks you to approach it.
