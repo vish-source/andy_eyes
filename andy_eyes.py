@@ -1193,6 +1193,25 @@ def verify_action_result(action, reason, before_observation, before_ui,
     if action not in interaction_actions:
         return latest_action_result
 
+    # A DROP prompt disappearing together with the held-state changing from
+    # true to false is direct UI evidence that the game accepted the drop.
+    # Do not let the language model contradict these two measured signals.
+    if (
+        action == "drop"
+        and isinstance(before_ui, dict)
+        and isinstance(after_ui, dict)
+        and re.search(r"\\bdrop\\b", str(before_ui.get("right_ui", "")), re.IGNORECASE)
+        and not re.search(r"\\bdrop\\b", str(after_ui.get("right_ui", "")), re.IGNORECASE)
+        and before_ui.get("holding_confirmed") is True
+        and after_ui.get("holding_confirmed") is False
+    ):
+        latest_action_result = (
+            "Action: drop | Result: confirmed_change | "
+            "Evidence: DROP prompt disappeared and holding status changed "
+            "from confirmed to not holding."
+        )
+        return latest_action_result
+
     prompt = f"""
 You are checking whether one Rec Room interaction caused a visible game-state change.
 
@@ -1549,29 +1568,58 @@ Examples:
     try:
         say("\n[ANDY'S BRAIN] Planning an action...")
 
-        raw = ollama_chat(
-            BRAIN_MODEL,
-            chat_messages,
-            BRAIN_TIMEOUT,
-            options={
-                "temperature": 0.1,
-                "num_predict": 120
-            }
-        )
+        decision = None
+        last_parse_error = None
 
-        if cancel_event and cancel_event.is_set():
-            return "cancelled"
+        # An empty Ollama response or malformed model JSON should not
+        # immediately terminate autonomy. Retry once with a fresh request.
+        for attempt in range(1, 3):
+            try:
+                raw = ollama_chat(
+                    BRAIN_MODEL,
+                    chat_messages,
+                    BRAIN_TIMEOUT,
+                    options={
+                        "temperature": 0.1,
+                        "num_predict": 120
+                    }
+                )
 
-        cleaned = raw.strip()
+                if cancel_event and cancel_event.is_set():
+                    return "cancelled"
 
-        if cleaned.startswith("```"):
-            cleaned = cleaned.replace("```json", "", 1)
-            cleaned = cleaned.replace("```", "").strip()
+                cleaned = raw.strip()
 
-        decision = json.loads(cleaned)
+                if cleaned.startswith("```"):
+                    cleaned = cleaned.replace("```json", "", 1)
+                    cleaned = cleaned.replace("```", "").strip()
 
-        if not isinstance(decision, dict):
-            raise ValueError("Decision must be a JSON object.")
+                if not cleaned:
+                    raise json.JSONDecodeError(
+                        "Brain returned empty decision content", cleaned, 0
+                    )
+
+                parsed_decision = json.loads(cleaned)
+
+                if not isinstance(parsed_decision, dict):
+                    raise ValueError("Decision must be a JSON object.")
+
+                decision = parsed_decision
+                break
+
+            except json.JSONDecodeError as error:
+                last_parse_error = error
+                say(
+                    f"[BRAIN] Invalid or empty response "
+                    f"(attempt {attempt}/2): {error}"
+                )
+                if attempt < 2:
+                    say("[BRAIN] Retrying with a fresh planning request.")
+                    continue
+                raise
+
+        if decision is None:
+            raise last_parse_error or ValueError("Brain did not return a decision.")
 
         allowed_fields = {
             "action", "duration", "dx", "dy",
