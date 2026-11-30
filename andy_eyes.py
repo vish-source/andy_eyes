@@ -586,7 +586,7 @@ def interaction_authorization(action, decision, reason):
     # DRINK is a right-side primary action: hold left mouse, never F.
     # Require explicit drinking intent so the hint cannot trigger on its own.
     if drink_prompt and drink_intent and action in {
-        "primary_action", "hold_primary_action"
+        "interact", "hold_interact", "primary_action", "hold_primary_action"
     }:
         decision["duration"] = 1.5
         decision.pop("dx", None)
@@ -1224,6 +1224,8 @@ OBSERVATION RELIABILITY:
 - A visible right-side "DRINK" hint means the bottle can be used. For drinking, use hold_primary_action (left mouse button) for at least 1.5 seconds; do not use F.
 - The primary action is a LEFT MOUSE CLICK and is separate from the middle-screen F-key interaction.
 - A visible right-side "DROP [X]" hint authorizes drop (X). Keep this action available even when other right-side prompts, including DRINK, are also visible.
+- When the current UI action list includes "primary_action (prompt: drink)", choose hold_primary_action with duration 1.5 and a reason explicitly stating that you are drinking. Do NOT choose interact or hold_interact for DRINK.
+- When "drop (X)" is also listed, it is a separate valid option. Never treat DRINK as disabling DROP.
 - Use primary_action only when a visible prompt or clear context indicates that a left click is the correct control.
 - A visible THROW hint means use throw, which is a left mouse click (primary_action), not X.
 - When the operator asks you to throw a held object and THROW is visible, choose throw immediately; do not walk toward a target first unless the operator explicitly asks you to approach it.
@@ -1408,9 +1410,22 @@ Examples:
 
     chat_messages.extend(history[-MAX_HISTORY:])
 
+    current_ui = latest_ui_ocr_data or {}
+    live_context = get_current_observation()
+    action_context = (
+        f"\\n\\n[CURRENT REC ROOM OBSERVATION]\\n{live_context}"
+        f"\\n\\n[AVAILABLE UI ACTIONS]\\n"
+        f"Middle-screen F interactions: {current_ui.get('available_interactions', [])}"
+        f"\\nRight-side actions: {current_ui.get('available_actions', [])}"
+        f"\\nConfirmed holding: {current_ui.get('holding_confirmed', False)}"
+        "\\nChoose only from actions supported by this live UI evidence. "
+        "If DRINK and DROP (X) are both listed, both are available; DRINK uses "
+        "hold_primary_action (left mouse), while DROP uses drop (X)."
+    )
+
     chat_messages.append({
         "role": "user",
-        "content": goal
+        "content": goal + action_context
     })
 
     try:
