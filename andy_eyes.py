@@ -1284,7 +1284,7 @@ Rules:
     return latest_action_result
 
 
-def request_action(goal, cancel_event=None):
+def request_action(goal, cancel_event=None, replan_attempt=0, rejected_actions=None):
     """Ask Andy's brain to select and execute one permitted action."""
 
     if cancel_event and cancel_event.is_set():
@@ -1560,6 +1560,15 @@ Examples:
         "hold_primary_action (left mouse), while DROP uses drop (X)."
     )
 
+    rejected_actions = list(rejected_actions or [])
+    if rejected_actions:
+        action_context += (
+            "\\n\\n[ACTIONS REJECTED THIS TURN]\\n"
+            + "\\n".join(rejected_actions)
+            + "\\nDo NOT repeat any rejected action. Choose a different action "
+              "supported by the current UI, or choose no_action if none is safe."
+        )
+
     chat_messages.append({
         "role": "user",
         "content": goal + action_context
@@ -1637,7 +1646,31 @@ Examples:
 
         # Hard safety gate: no interaction control is executed unless the
         # latest screenshot's middle or right-side OCR shows its prompt.
-        action, decision = interaction_authorization(action, decision, reason)
+        try:
+            action, decision = interaction_authorization(action, decision, reason)
+        except ValueError as guard_error:
+            # A rejected proposal is not a fatal autonomy error. Give Andy a
+            # bounded chance to reconsider using the exact rejection feedback.
+            if replan_attempt < 2:
+                rejected_action = str(action)
+                feedback = (
+                    f"Action '{rejected_action}' was rejected by the UI safety "
+                    f"guard: {guard_error}. Do not choose '{rejected_action}' "
+                    "again. Re-evaluate the current UI and choose a different "
+                    "safe, supported action, or no_action if none is available."
+                )
+                say(
+                    f"[AUTONOMY] Action '{rejected_action}' was rejected. "
+                    f"Replanning ({replan_attempt + 1}/2) instead of stopping."
+                )
+                return request_action(
+                    goal,
+                    cancel_event=cancel_event,
+                    replan_attempt=replan_attempt + 1,
+                    rejected_actions=rejected_actions + [feedback]
+                )
+
+            raise
 
         if action == "no_action":
             if set(decision) - {"action", "reason"}:
