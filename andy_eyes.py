@@ -1,4 +1,6 @@
 import math
+import sys
+import os
 import base64
 import re
 import io
@@ -121,9 +123,36 @@ stop_event = threading.Event()
 pause_event = threading.Event()
 
 print_lock = threading.RLock()
+terminal_input_buffer = ""
+terminal_prompt_active = False
+
+def enable_terminal_vt():
+    """Enable ANSI cursor control in a Windows console when supported."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-11)
+        mode = ctypes.c_uint()
+        if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+    except Exception:
+        pass
+
+def _draw_terminal_prompt():
+    if terminal_prompt_active:
+        sys.stdout.write("\r\x1b[2K[YOU]: " + terminal_input_buffer)
+        sys.stdout.flush()
+
 def say(message):
     with print_lock:
-        print(message, flush=True)
+        if terminal_prompt_active:
+            sys.stdout.write("\r\x1b[2K")
+        sys.stdout.write(str(message) + "\n")
+        if terminal_prompt_active:
+            _draw_terminal_prompt()
+        sys.stdout.flush()
 
 def tracking_summary():
     with tracking_lock:
@@ -291,11 +320,15 @@ def initialize_controller():
 # ============================================================
 
 def terminal_listener():
-    say("[CHAT] Andy is listening.")
-    say("[CHAT] Type a message and press ENTER.")
-    say("[CHAT] Your typing is hidden; submitted messages appear in the log.\n")
+    global terminal_input_buffer, terminal_prompt_active
 
-    input_buffer = ""
+    enable_terminal_vt()
+    say("[CHAT] Andy is listening.")
+    say("[CHAT] Type a message and press ENTER. Backspace edits the line.")
+
+    with print_lock:
+        terminal_prompt_active = True
+        _draw_terminal_prompt()
 
     while not stop_event.is_set():
         if not msvcrt.kbhit():
@@ -304,32 +337,37 @@ def terminal_listener():
 
         char = msvcrt.getwch()
 
-        if char in ("\\r", "\\n"):
-            submitted = input_buffer.strip()
-            input_buffer = ""
-            if submitted:
-                say(f"[YOU]: {submitted}")
-                messages.put(submitted)
+        if char in ("\r", "\n"):
+            with print_lock:
+                submitted = terminal_input_buffer.strip()
+                terminal_input_buffer = ""
+                sys.stdout.write("\r\x1b[2K")
+                if submitted:
+                    sys.stdout.write(f"[YOU]: {submitted}\n")
+                    messages.put(submitted)
+                _draw_terminal_prompt()
+                sys.stdout.flush()
             continue
 
-        if char == "\\x03":
+        if char == "\x03":
             stop_event.set()
             break
 
-        if char in ("\\b", "\\x7f"):
-            # Input is intentionally not echoed, so edit only the buffer.
-            input_buffer = input_buffer[:-1]
+        if char in ("\b", "\x7f"):
+            with print_lock:
+                terminal_input_buffer = terminal_input_buffer[:-1]
+                _draw_terminal_prompt()
             continue
 
-        if char in ("\\x00", "\\xe0"):
-            # Consume the second byte of Windows extended keys.
+        if char in ("\x00", "\xe0"):
             if msvcrt.kbhit():
                 msvcrt.getwch()
             continue
 
         if char.isprintable():
-            input_buffer += char
-
+            with print_lock:
+                terminal_input_buffer += char
+                _draw_terminal_prompt()
 
 # ============================================================
 # REC ROOM SCREEN CAPTURE
