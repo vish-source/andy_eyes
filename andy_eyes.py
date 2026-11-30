@@ -18,7 +18,7 @@ from pynput import keyboard
 from andy_memory import AndyMemory
 import pytesseract
 from pytesseract import Output
-from PIL import ImageOps, ImageEnhance, ImageFilter
+from PIL import ImageOps, ImageEnhance, ImageFilter, ImageChops, ImageStat
 from andy_tracker import AndyTracker
 memory = None
 
@@ -97,6 +97,8 @@ last_observation_error = None
 
 # Exact dimensions of the most recent screenshot sent to the vision model.
 latest_vision_size = (1280, 720)
+latest_frame_signature = None
+consecutive_stalled_forward = 0
 
 # Latest OCR from the same screenshot as the current visual observation.
 # Interaction actions are authorized only by these explicit UI prompts.
@@ -837,7 +839,7 @@ def validate_vision_objects(vision_result):
 
 def observe(announce=False):
     global last_observation, last_observation_time, last_observation_error
-    global latest_ui_ocr_data, latest_vision_size
+    global latest_ui_ocr_data, latest_vision_size, latest_frame_signature
 
     if announce:
         say("\n[ANDY] Looking at Rec Room...")
@@ -850,6 +852,9 @@ def observe(announce=False):
         screenshot = Image.open(
             io.BytesIO(screenshot_bytes)
         ).convert("RGB")
+
+        # Tiny grayscale signature for detecting a view that barely changes after movement.
+        latest_frame_signature = screenshot.convert("L").resize((32, 18))
 
         # Run OCR independently of the vision model. These prompts are
         # the authority for deciding whether interaction controls are available.
@@ -1347,7 +1352,7 @@ Rules:
 
 def request_action(goal, cancel_event=None, replan_attempt=0, rejected_actions=None):
     """Ask Andy's brain to select and execute one permitted action."""
-    global latest_operator_instruction
+    global latest_operator_instruction, consecutive_stalled_forward
 
     if cancel_event and cancel_event.is_set():
         return "cancelled"
@@ -1908,6 +1913,7 @@ Examples:
 
         before_observation = get_current_observation()
         before_ui = dict(latest_ui_ocr_data or {})
+        before_frame = latest_frame_signature.copy() if latest_frame_signature is not None else None
 
         result = execute()
 
@@ -1937,6 +1943,17 @@ Examples:
 
         say("[ANDY] Visual observation updated.")
 
+        if action == "move_forward" and before_frame is not None and latest_frame_signature is not None:
+            difference = ImageStat.Stat(ImageChops.difference(before_frame, latest_frame_signature)).mean[0]
+            if difference < 1.25:
+                consecutive_stalled_forward += 1
+                say(f"[NAVIGATION] Very little visual change after forward movement ({difference:.2f}/255; {consecutive_stalled_forward}/2 stalled moves).")
+            else:
+                consecutive_stalled_forward = 0
+                say(f"[NAVIGATION] Visual movement detected ({difference:.2f}/255).")
+        elif action != "move_forward":
+            consecutive_stalled_forward = 0
+
         if action in {
             "interact", "hold_interact",
             "primary_action", "hold_primary_action",
@@ -1951,6 +1968,11 @@ Examples:
                 dict(latest_ui_ocr_data or {})
             )
             say(f"[ACTION RESULT] {result_summary}")
+
+        if consecutive_stalled_forward >= 2:
+            consecutive_stalled_forward = 0
+            say("[NAVIGATION] STUCK DETECTED: two forward actions produced almost no visual change.")
+            return "stuck"
 
         return "acted"
 
@@ -2007,6 +2029,19 @@ def autonomous_loop(goal):
             )
 
             if status == "acted":
+                completed_actions += 1
+                continue
+
+            if status == "stuck":
+                say("[NAVIGATION] Turning 45 degrees to escape the blocked path.")
+                if not hands.turn_right(45):
+                    say("[NAVIGATION] Recovery turn failed; ending autonomy safely.")
+                    break
+                say("[HANDS] Recovery turn completed.")
+                if not observe():
+                    say("[NAVIGATION] Could not verify the new direction; ending autonomy.")
+                    break
+                say("[NAVIGATION] New view acquired. Replanning from the new direction.")
                 completed_actions += 1
                 continue
 
