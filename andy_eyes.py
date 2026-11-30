@@ -569,9 +569,9 @@ def interaction_authorization(action, decision, reason):
 
     has_middle_prompt = bool(middle_prompts)
     has_side_prompt = bool(side_prompts)
-    drink_prompt = bool(re.search(r"\\bDRINK\\b", right_text, re.IGNORECASE))
+    drink_prompt = bool(re.search(r"\bDRINK\b", right_text, re.IGNORECASE))
     drink_intent = bool(
-        re.search(r"\\b(drink|drinking|sip|beverage)\\b", reason, re.IGNORECASE)
+        re.search(r"\b(drink|drinking|sip|beverage)\b", reason, re.IGNORECASE)
     )
 
     interaction_actions = {
@@ -610,12 +610,12 @@ def interaction_authorization(action, decision, reason):
             "Left-click rejected: DRINK is visible but Andy did not state a drinking intent."
         )
 
-    if action == "throw" and not re.search(r"\\bTHROW\\b", right_text, re.IGNORECASE):
+    if action == "throw" and not re.search(r"\bTHROW\b", right_text, re.IGNORECASE):
         raise ValueError("Throw rejected: no THROW prompt is visible in the right-side UI.")
 
     # DROP [X] is checked independently and remains valid even when DRINK
     # or another primary-action prompt is also present in the right-side UI.
-    if action == "drop" and not re.search(r"\\bDROP\\b", right_text, re.IGNORECASE):
+    if action == "drop" and not re.search(r"\bDROP\b", right_text, re.IGNORECASE):
         raise ValueError("Drop rejected: no DROP prompt is visible in the right-side UI.")
 
     return action, decision
