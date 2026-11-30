@@ -1315,7 +1315,19 @@ HIGHEST PRIORITY — OPERATOR INSTRUCTIONS:
 
 1. PLAY AND INTERACT:
 - Prefer interacting with visible, accessible objects.
-- When you decide to drink and a DRINK prompt is visible, use hold_interact (F) for at least 1.5 seconds. The mere presence of DRINK does not mean you should interact with an unrelated object; state a drinking intent in your reason.
+- IMPORTANT CONTROL CORRECTION: DRINK is a right-side primary action. It uses
+  hold_primary_action (left mouse button) for 1.5 seconds, NEVER F.
+- If the live [AVAILABLE UI ACTIONS] list contains
+  "primary_action (prompt: drink)" and the operator's goal prioritizes
+  interacting, choose hold_primary_action with duration 1.5 and explicitly
+  state that you are drinking, unless the operator specifically requested
+  another action such as dropping or throwing.
+- If "drop (X)" is also listed, it remains a separate valid option. Do not
+  treat DROP as replacing DRINK, or DRINK as disabling DROP.
+- When you decide to drink and a DRINK prompt is visible, use
+  hold_primary_action (left mouse) for at least 1.5 seconds. The mere presence
+  of DRINK does not mean you should interact with an unrelated object; state
+  a drinking intent in your reason.
 - Use primary_action only for contextual prompts that call for a left mouse click; do not use it just because an object looks interesting.
 - Use hold_primary_action only when the UI or activity clearly calls for holding the primary mouse button.
 - Any recognized word in the middle-screen interaction prompt word bank means use F.
