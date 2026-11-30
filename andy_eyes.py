@@ -1418,6 +1418,8 @@ jump
 look
 turn_left
 turn_right
+turn_left_45
+turn_right_45
 interact
 drop
 wave_right
@@ -1431,7 +1433,7 @@ HIGHEST PRIORITY — OPERATOR INSTRUCTIONS:
 - Follow the operator's specific instructions above all
   general exploration preferences.
 - If the operator says not to look around, do not choose
-  look, turn_left, or turn_right.
+  look, turn_left, turn_right, turn_left_45, or turn_right_45.
 - If the operator requests walking or interacting,
   prioritize movement and interaction.
 - Never reinterpret a specific restriction as optional.
@@ -1501,16 +1503,15 @@ HIGHEST PRIORITY — OPERATOR INSTRUCTIONS:
 - Never invent player names or intentions.
 
 4. LOOK AND TURN:
-- Looking and turning are secondary actions.
-- Only look or turn when visual information is genuinely
-  needed to make progress.
-- Do not scan repeatedly just because the environment
-  contains interesting objects.
-- Prefer movement or interaction when those actions
-  can reasonably advance the goal.
-- Never choose a zero-distance look.
-- Avoid repeatedly turning in the same direction.
-- Do not spin in circles.
+- Use look for small, precise camera corrections (usually 5–50 pixels).
+- Use turn_left_45 or turn_right_45 for a deliberate 45-degree camera turn when you need to inspect a different direction, turn away from a wall, or choose a new route.
+- These fixed-angle turn actions require NO parameters; they turn exactly 45 degrees.
+- Prefer a 45-degree turn over repeated tiny look adjustments when the desired direction is substantially different.
+- Use the existing turn_left or turn_right with a degrees parameter only when a specific angle other than 45 degrees is genuinely needed.
+- After a 45-degree turn, observe the new view before moving forward.
+- Do not scan repeatedly just because the environment contains interesting objects.
+- Prefer movement or interaction when those actions can reasonably advance the goal.
+- Avoid repeatedly turning in the same direction and do not spin in circles.
 
 
 PLAYER BEHAVIOR:
@@ -1539,7 +1540,8 @@ ACTION PARAMETERS:
 - At least one look value must have an absolute value of 1 or greater.
 - The other look value may be 0 when movement is needed on only one axis.
 - Never output dx=0 and dy=0, or tiny decimal values that become 0 when converted to integers.
-- Turning requires degrees.
+- turn_left and turn_right require a degrees value.
+- turn_left_45 and turn_right_45 are fixed 45-degree turns and take no parameters.
 - primary_action and other simple actions require no additional parameters.
 - Do not claim an action has already happened.
 
@@ -1547,7 +1549,7 @@ Return ONLY a JSON object.
 
 Examples:
 {"action":"move_forward","duration":1.2,"reason":"The path ahead is clear and the visible activity is a moderate distance away."}
-{"action":"turn_left","degrees":45,"reason":"Exploring an unvisited direction."}
+{"action":"turn_right_45","reason":"Turning 45 degrees to inspect a different part of the room."}
 {"action":"look","dx":32,"dy":0,"reason":"The visible target is noticeably right of center, so making a moderate horizontal camera correction."}
 {"action":"interact","reason":"Tapping F to interact with a nearby object."}
 {"action":"hold_interact","duration":1.0,"reason":"Holding F because this interaction appears to require it."}
@@ -1709,6 +1711,10 @@ Examples:
             "throw": hands.primary_action,
             "wave_right": hands.wave_right,
             "wave_left": hands.wave_left,
+            # Fixed-angle turns make deliberate camera reorientation easy
+            # for the model without relying on tiny relative mouse movements.
+            "turn_left_45": lambda: hands.turn_left(45),
+            "turn_right_45": lambda: hands.turn_right(45),
         }
 
         movement_actions = {
