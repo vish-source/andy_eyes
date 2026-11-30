@@ -64,6 +64,7 @@ class AndyMemory:
             "interests": [],
             "personality": [],
             "conversation_preferences": [],
+            "operator_facts": [],
         }
 
         self.people = {}
@@ -112,6 +113,8 @@ class AndyMemory:
             self.people = self._load_json(
                 self.people_file, self.people
             )
+            # Older profile files predate operator_facts.
+            self.profile.setdefault("operator_facts", [])
             print("[MEMORY] Global memory loaded.")
 
     def save_room(self):
@@ -293,6 +296,36 @@ class AndyMemory:
             self.room["notes"] = self.room["notes"][-30:]
             self.save_room()
 
+    def add_operator_fact(self, fact):
+        fact = str(fact).strip()
+        if not fact:
+            return False
+
+        with self.lock:
+            facts = self.profile.setdefault("operator_facts", [])
+            if any(
+                isinstance(item, dict)
+                and item.get("fact", "").casefold() == fact.casefold()
+                for item in facts
+            ):
+                return False
+
+            facts.append({
+                "fact": fact[:500],
+                "saved_at": timestamp(),
+            })
+            self.profile["operator_facts"] = facts[-100:]
+            self.save_global_memory()
+            return True
+
+    def get_operator_facts(self):
+        with self.lock:
+            return [
+                item.get("fact", "")
+                for item in self.profile.get("operator_facts", [])
+                if isinstance(item, dict) and item.get("fact")
+            ]
+
     def remember_person(self, name, details=""):
         name = str(name).strip()
         if not name:
@@ -353,6 +386,7 @@ class AndyMemory:
                     item["note"]
                     for item in self.room["notes"][-8:]
                 ],
+                "permanent_operator_facts": self.get_operator_facts(),
                 "current_goal": self.session["current_goal"],
                 "actions_taken": self.session["actions_taken"],
             }
