@@ -121,22 +121,9 @@ stop_event = threading.Event()
 pause_event = threading.Event()
 
 print_lock = threading.RLock()
-terminal_input_active = False
-terminal_input_buffer = ""
-
-
-def _redraw_terminal_prompt():
-    if terminal_input_active:
-        print("\r\033[2K", end="", flush=True)
-        print(f"[YOU] {terminal_input_buffer}", end="", flush=True)
-
-
 def say(message):
     with print_lock:
-        if terminal_input_active:
-            print("\r\033[2K", end="", flush=True)
         print(message, flush=True)
-        _redraw_terminal_prompt()
 
 def tracking_summary():
     with tracking_lock:
@@ -304,16 +291,11 @@ def initialize_controller():
 # ============================================================
 
 def terminal_listener():
-    global terminal_input_active, terminal_input_buffer
-
     say("[CHAT] Andy is listening.")
     say("[CHAT] Type a message and press ENTER.")
-    say("[CHAT] Type /help for commands.\n")
+    say("[CHAT] Your typing is hidden; submitted messages appear in the log.\n")
 
-    with print_lock:
-        terminal_input_active = True
-        terminal_input_buffer = ""
-        _redraw_terminal_prompt()
+    input_buffer = ""
 
     while not stop_event.is_set():
         if not msvcrt.kbhit():
@@ -321,35 +303,32 @@ def terminal_listener():
             continue
 
         char = msvcrt.getwch()
-        if char in ("\r", "\n"):
-            with print_lock:
-                submitted = terminal_input_buffer.strip()
-                terminal_input_buffer = ""
-                print()
-                if submitted:
-                    messages.put(submitted)
-                _redraw_terminal_prompt()
+
+        if char in ("\\r", "\\n"):
+            submitted = input_buffer.strip()
+            input_buffer = ""
+            if submitted:
+                say(f"[YOU]: {submitted}")
+                messages.put(submitted)
             continue
-        if char == "\x03":
+
+        if char == "\\x03":
             stop_event.set()
             break
-        if char in ("\b", "\x7f"):
-            with print_lock:
-                terminal_input_buffer = terminal_input_buffer[:-1]
-                _redraw_terminal_prompt()
+
+        if char in ("\\b", "\\x7f"):
+            # Input is intentionally not echoed, so edit only the buffer.
+            input_buffer = input_buffer[:-1]
             continue
-        if char in ("\x00", "\xe0"):
+
+        if char in ("\\x00", "\\xe0"):
+            # Consume the second byte of Windows extended keys.
             if msvcrt.kbhit():
                 msvcrt.getwch()
             continue
-        if char.isprintable():
-            with print_lock:
-                terminal_input_buffer += char
-                _redraw_terminal_prompt()
 
-    with print_lock:
-        terminal_input_active = False
-        terminal_input_buffer = ""
+        if char.isprintable():
+            input_buffer += char
 
 
 # ============================================================
