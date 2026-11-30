@@ -104,6 +104,9 @@ latest_ui_ocr_data = {
     "holding_confirmed": False,
 }
 
+# Most recent evidence-based assessment of an interaction's game-state result.
+latest_action_result = "No interaction result has been verified yet."
+
 safety = None
 hands = None
 
@@ -1176,6 +1179,92 @@ def align_with_object(obj):
 
     return hands.look(dx, dy)
 
+def verify_action_result(action, reason, before_observation, before_ui,
+                         after_observation, after_ui):
+    """Compare before/after evidence without assuming an input succeeded."""
+    global latest_action_result
+
+    interaction_actions = {
+        "interact", "hold_interact",
+        "primary_action", "hold_primary_action",
+        "throw", "drop",
+    }
+
+    if action not in interaction_actions:
+        return latest_action_result
+
+    prompt = f"""
+You are checking whether one Rec Room interaction caused a visible game-state change.
+
+Return ONLY valid JSON:
+{{"result":"confirmed_change|no_visible_change|uncertain","evidence":"brief evidence"}}
+
+Action: {action}
+Reason: {reason}
+
+BEFORE UI:
+{json.dumps(before_ui, ensure_ascii=False)}
+
+AFTER UI:
+{json.dumps(after_ui, ensure_ascii=False)}
+
+BEFORE OBSERVATION:
+{str(before_observation)[:5000]}
+
+AFTER OBSERVATION:
+{str(after_observation)[:5000]}
+
+Rules:
+- confirmed_change ONLY when the after-evidence explicitly shows a relevant
+  change, such as the held-object prompt disappearing, holding status changing,
+  or the target clearly changing/disappearing.
+- no_visible_change ONLY when the relevant prompt and visible target/state
+  appear unchanged.
+- uncertain when evidence is missing, ambiguous, contradictory, or the target
+  cannot be compared reliably.
+- A completed keyboard/mouse input is NOT proof that the game accepted it.
+- Never infer that drinking, picking up, throwing, or dropping succeeded
+  merely because the corresponding input was sent.
+- Keep evidence short and refer only to details present above.
+"""
+
+    try:
+        raw = ollama_chat(
+            BRAIN_MODEL,
+            [{"role": "user", "content": prompt}],
+            BRAIN_TIMEOUT,
+            options={"temperature": 0.0, "num_predict": 180}
+        )
+
+        cleaned = raw.strip()
+        if cleaned.startswith("```"):
+            cleaned = cleaned.replace("```json", "", 1)
+            cleaned = cleaned.replace("```", "").strip()
+
+        data = json.loads(cleaned)
+        result = data.get("result")
+        evidence = data.get("evidence", "")
+
+        if result not in {"confirmed_change", "no_visible_change", "uncertain"}:
+            raise ValueError("Invalid verification result.")
+
+        if not isinstance(evidence, str):
+            evidence = ""
+
+        latest_action_result = (
+            f"Action: {action} | Result: {result} | "
+            f"Evidence: {evidence[:300] or 'No clear evidence supplied.'}"
+        )
+
+    except Exception as error:
+        latest_action_result = (
+            f"Action: {action} | Result: uncertain | "
+            f"Verification unavailable: {str(error)[:200]}"
+        )
+
+    return latest_action_result
+
+
 def request_action(goal, cancel_event=None):
     """Ask Andy's brain to select and execute one permitted action."""
 
@@ -1313,6 +1402,18 @@ HIGHEST PRIORITY — OPERATOR INSTRUCTIONS:
   prioritize movement and interaction.
 - Never reinterpret a specific restriction as optional.
 
+0. USE RELEVANT LIVE ACTION PROMPTS FIRST:
+- If the operator's goal is to interact, use an available, relevant UI action
+  before wandering toward an unrelated object or looking around.
+- If the operator explicitly requests DROP or THROW and that exact prompt is
+  listed, choose that action immediately.
+- If the goal is to interact generally and DRINK is listed, drinking is a
+  valid immediate interaction; choose it before approaching unrelated objects.
+- Do not walk toward an object merely to find out whether it is interactable.
+  Only a recognized live UI prompt authorizes an interaction control.
+- Do not let an unrelated visible object outrank an action that directly
+  advances the operator's stated goal.
+
 1. PLAY AND INTERACT:
 - Prefer interacting with visible, accessible objects.
 - IMPORTANT CONTROL CORRECTION: DRINK is a right-side primary action. It uses
@@ -1340,8 +1441,12 @@ HIGHEST PRIORITY — OPERATOR INSTRUCTIONS:
 - Never interact with an object unless the current screenshot's middle-screen or right-side UI explicitly displays a recognized prompt authorizing that control.
 - Object appearance, proximity, memory, or a guess that something is interactive is NOT sufficient authorization.
 - The code enforces this rule; choose movement or observation instead when no prompt is visible.
-- After trying an interaction, compare the next observation with the previous one.
-- If the same prompt remains and there is no visible state change, do not repeat that interaction; choose a different supported action or move on.
+- After trying an interaction, use the [LAST ACTION RESULT] evidence assessment.
+- If the result is no_visible_change OR uncertain, do not repeat the same
+  interaction on the same prompt/target unless the operator explicitly asks
+  you to retry or genuinely new evidence appears.
+- Only treat an interaction as successful when the result is confirmed_change.
+- An input completing is not proof that the game registered it.
 - Do not click desks, furniture, or other scenery merely to test them unless there is evidence they are interactable.
 - Do not repeatedly interact with the same object without evidence of progress.
 
@@ -1430,6 +1535,7 @@ Examples:
         f"Middle-screen F interactions: {current_ui.get('available_interactions', [])}"
         f"\nRight-side actions: {current_ui.get('available_actions', [])}"
         f"\nConfirmed holding: {current_ui.get('holding_confirmed', False)}"
+        f"\n[LAST ACTION RESULT]\n{latest_action_result}"
         "\nChoose only from actions supported by this live UI evidence. "
         "If DRINK and DROP (X) are both listed, both are available; DRINK uses "
         "hold_primary_action (left mouse), while DROP uses drop (X)."
@@ -1621,6 +1727,9 @@ Examples:
         say(f"\n[ANDY'S DECISION] {action}")
         say(f"[ANDY'S REASON] {reason}")
 
+        before_observation = get_current_observation()
+        before_ui = dict(latest_ui_ocr_data or {})
+
         result = execute()
 
         if not result:
@@ -1648,6 +1757,22 @@ Examples:
             return "observation_failed"
 
         say("[ANDY] Visual observation updated.")
+
+        if action in {
+            "interact", "hold_interact",
+            "primary_action", "hold_primary_action",
+            "throw", "drop",
+        }:
+            result_summary = verify_action_result(
+                action,
+                reason,
+                before_observation,
+                before_ui,
+                get_current_observation(),
+                dict(latest_ui_ocr_data or {})
+            )
+            say(f"[ACTION RESULT] {result_summary}")
+
         return "acted"
 
     except (ValueError, TypeError, json.JSONDecodeError) as error:
