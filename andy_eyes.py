@@ -94,6 +94,9 @@ last_observation = "Andy has not looked at the room yet."
 last_observation_time = None
 last_observation_error = None
 
+# Exact dimensions of the most recent screenshot sent to the vision model.
+latest_vision_size = (1280, 720)
+
 # Latest OCR from the same screenshot as the current visual observation.
 # Interaction actions are authorized only by these explicit UI prompts.
 latest_ui_ocr_data = {
@@ -788,7 +791,7 @@ def validate_vision_objects(vision_result):
 
 def observe(announce=False):
     global last_observation, last_observation_time, last_observation_error
-    global latest_ui_ocr_data
+    global latest_ui_ocr_data, latest_vision_size
 
     if announce:
         say("\n[ANDY] Looking at Rec Room...")
@@ -806,6 +809,10 @@ def observe(announce=False):
         # the authority for deciding whether interaction controls are available.
         ocr_data = read_rec_room_ui(screenshot)
         latest_ui_ocr_data = ocr_data
+        latest_vision_size = screenshot.size
+        frame_width, frame_height = screenshot.size
+        screen_center_x = frame_width // 2
+        screen_center_y = frame_height // 2
 
         vision_prompt = """
 You are Andy's visual perception system for Rec Room.
@@ -853,6 +860,14 @@ IMPORTANT:
 Return JSON only. No Markdown fences or additional commentary.
 """
 
+        vision_prompt = vision_prompt.replace("1280 pixels wide", f"{frame_width} pixels wide")
+        vision_prompt = vision_prompt.replace("720 pixels tall", f"{frame_height} pixels tall")
+        vision_prompt = vision_prompt.replace("[640, 360]", f"[{screen_center_x}, {screen_center_y}]")
+        vision_prompt = vision_prompt.replace("below 640", f"below {screen_center_x}")
+        vision_prompt = vision_prompt.replace("above 640", f"above {screen_center_x}")
+        vision_prompt = vision_prompt.replace("below 360", f"below {screen_center_y}")
+        vision_prompt = vision_prompt.replace("above 360", f"above {screen_center_y}")
+
         vision_data = None
         vision_result = ""
 
@@ -874,7 +889,7 @@ valid JSON object with exactly these top-level keys:
   "obstacles": []
 }
 For each item include name, type, visible, bbox, center, confidence, details.
-Coordinates use the 1280x720 image. Use empty arrays when appropriate.
+Coordinates use the exact image dimensions supplied in the first prompt. Use empty arrays when appropriate.
 Keep details concise. Do not duplicate the same object across categories
 unless it is genuinely an obstacle. No Markdown, no commentary, no trailing
 commas. Ensure every bracket and quote is closed before finishing.
@@ -1352,8 +1367,8 @@ SCREEN-SPACE NAVIGATION:
 - The visual observation may contain structured JSON with object positions.
 - Each object's bbox is [left, top, right, bottom].
 - Each object's center is [x, y].
-- The screenshot is 1280x720 pixels.
-- Screen center is [640, 360].
+- The screenshot dimensions are SCREEN_WIDTH x SCREEN_HEIGHT pixels.
+- Screen center is [SCREEN_CENTER_X, SCREEN_CENTER_Y].
 - Only navigate toward objects with visible=true, a valid bbox, and confidence >= 0.60.
 - Use the object's center to determine whether it is left, right, above, or below the screen center.
 - If the target is significantly off-center, use look to align the camera before moving.
@@ -1471,13 +1486,14 @@ HIGHEST PRIORITY — OPERATOR INSTRUCTIONS:
 
 2. MOVE AND EXPLORE:
 - Prefer movement toward interesting visible objects.
-- Use short, careful movements in unfamiliar areas.
+- Choose movement duration deliberately: 0.4–0.7s for precision, 0.8–1.4s for ordinary traversal, and 1.5–2.5s only when the path is clearly open.
+- Do not default to 0.5s; match duration to visible distance and risk.
 - If an object is visible but not within reach, first align the camera with it.
 - Approach only when the target is reasonably centered and the path appears clear.
-- Use short movement bursts and reassess after each burst.
-- If two consecutive forward movements show no progress, change strategy.
-- Avoid walking into obstacles.
-- Do not wander aimlessly.
+- Reassess after every movement. If the target or scene does not change as expected, do not repeat that movement.
+- If forward movement appears blocked by a wall, furniture, or boundary, stop moving forward immediately; turn, sidestep, or choose another route.
+- Never perform more than two consecutive forward movements without evidence of progress.
+- Avoid walking into obstacles and do not wander aimlessly.
 
 3. SOCIALIZE:
 - If another player is nearby, consider a friendly wave.
@@ -1519,7 +1535,7 @@ GENERAL RULES:
 ACTION PARAMETERS:
 - Movement requires duration.
 - hold_primary_action and hold_interact require duration.
-- Look requires integer dx and dy values, each between -80 and 80.
+- Look requires integer dx and dy values, each between -80 and 80. Use the correction needed for the visible offset: roughly 20–50 pixels for a clearly off-center target, and 5–15 pixels only for fine adjustments.
 - At least one look value must have an absolute value of 1 or greater.
 - The other look value may be 0 when movement is needed on only one axis.
 - Never output dx=0 and dy=0, or tiny decimal values that become 0 when converted to integers.
@@ -1530,15 +1546,21 @@ ACTION PARAMETERS:
 Return ONLY a JSON object.
 
 Examples:
-{"action":"move_forward","duration":0.5,"reason":"Moving toward a visible activity."}
+{"action":"move_forward","duration":1.2,"reason":"The path ahead is clear and the visible activity is a moderate distance away."}
 {"action":"turn_left","degrees":45,"reason":"Exploring an unvisited direction."}
-{"action":"look","dx":12,"dy":0,"reason":"Making a small horizontal camera adjustment toward the visible target."}
+{"action":"look","dx":32,"dy":0,"reason":"The visible target is noticeably right of center, so making a moderate horizontal camera correction."}
 {"action":"interact","reason":"Tapping F to interact with a nearby object."}
 {"action":"hold_interact","duration":1.0,"reason":"Holding F because this interaction appears to require it."}
 {"action":"wave_right","reason":"Greeting a nearby player."}
 {"action":"no_action","reason":"The goal is complete."}
 """
 
+
+    screen_width, screen_height = latest_vision_size
+    action_prompt = action_prompt.replace("SCREEN_WIDTH", str(screen_width))
+    action_prompt = action_prompt.replace("SCREEN_HEIGHT", str(screen_height))
+    action_prompt = action_prompt.replace("SCREEN_CENTER_X", str(screen_width // 2))
+    action_prompt = action_prompt.replace("SCREEN_CENTER_Y", str(screen_height // 2))
 
     chat_messages = [
         {"role": "system", "content": action_prompt}
@@ -1705,8 +1727,8 @@ Examples:
             if isinstance(duration, bool) or not isinstance(duration, (int, float)):
                 raise ValueError("Movement requires numeric duration.")
 
-            if not math.isfinite(duration) or not 0.05 <= duration <= 1.0:
-                raise ValueError("Movement duration must be 0.05–1.0 seconds.")
+            if not math.isfinite(duration) or not 0.05 <= duration <= 2.5:
+                raise ValueError("Movement duration must be 0.05–2.5 seconds.")
 
             if any(field in decision for field in ("dx", "dy", "degrees")):
                 raise ValueError("Unexpected movement parameters.")
