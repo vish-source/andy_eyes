@@ -4,6 +4,7 @@ import re
 import io
 import queue
 import threading
+import msvcrt
 import time
 import json
 from pathlib import Path
@@ -109,6 +110,7 @@ latest_ui_ocr_data = {
 
 # Most recent evidence-based assessment of an interaction's game-state result.
 latest_action_result = "No interaction result has been verified yet."
+latest_operator_instruction = ""
 
 safety = None
 hands = None
@@ -116,12 +118,23 @@ hands = None
 stop_event = threading.Event()
 pause_event = threading.Event()
 
-print_lock = threading.Lock()
+print_lock = threading.RLock()
+terminal_input_active = False
+terminal_input_buffer = ""
+
+
+def _redraw_terminal_prompt():
+    if terminal_input_active:
+        print("\r\033[2K", end="", flush=True)
+        print(f"[YOU] {terminal_input_buffer}", end="", flush=True)
 
 
 def say(message):
     with print_lock:
+        if terminal_input_active:
+            print("\r\033[2K", end="", flush=True)
         print(message, flush=True)
+        _redraw_terminal_prompt()
 
 def tracking_summary():
     with tracking_lock:
@@ -289,19 +302,52 @@ def initialize_controller():
 # ============================================================
 
 def terminal_listener():
+    global terminal_input_active, terminal_input_buffer
+
     say("[CHAT] Andy is listening.")
     say("[CHAT] Type a message and press ENTER.")
     say("[CHAT] Type /help for commands.\n")
 
+    with print_lock:
+        terminal_input_active = True
+        terminal_input_buffer = ""
+        _redraw_terminal_prompt()
+
     while not stop_event.is_set():
-        try:
-            user_input = input("[YOU] ")
-        except (EOFError, KeyboardInterrupt):
+        if not msvcrt.kbhit():
+            time.sleep(0.03)
+            continue
+
+        char = msvcrt.getwch()
+        if char in ("\r", "\n"):
+            with print_lock:
+                submitted = terminal_input_buffer.strip()
+                terminal_input_buffer = ""
+                print()
+                if submitted:
+                    messages.put(submitted)
+                _redraw_terminal_prompt()
+            continue
+        if char == "\x03":
             stop_event.set()
             break
+        if char in ("\b", "\x7f"):
+            with print_lock:
+                terminal_input_buffer = terminal_input_buffer[:-1]
+                _redraw_terminal_prompt()
+            continue
+        if char in ("\x00", "\xe0"):
+            if msvcrt.kbhit():
+                msvcrt.getwch()
+            continue
+        if char.isprintable():
+            with print_lock:
+                terminal_input_buffer += char
+                _redraw_terminal_prompt()
 
-        if user_input.strip():
-            messages.put(user_input.strip())
+    with print_lock:
+        terminal_input_active = False
+        terminal_input_buffer = ""
 
 
 # ============================================================
@@ -1301,6 +1347,7 @@ Rules:
 
 def request_action(goal, cancel_event=None, replan_attempt=0, rejected_actions=None):
     """Ask Andy's brain to select and execute one permitted action."""
+    global latest_operator_instruction
 
     if cancel_event and cancel_event.is_set():
         return "cancelled"
@@ -1313,6 +1360,10 @@ def request_action(goal, cancel_event=None, replan_attempt=0, rejected_actions=N
     # AndyMemory. Both must reach autonomous decisions, not just chat replies.
     memory_context["session_operator_facts"] = list(notes)
 
+
+    operator_instruction = latest_operator_instruction
+    if operator_instruction:
+        latest_operator_instruction = ""
 
     action_prompt = """
 You are Andy, an autonomous player in Rec Room.
@@ -1385,11 +1436,19 @@ MOVEMENT PROGRESS:
 - If the target's screen position changes, reconsider alignment.
 - After movement, reassess before choosing another movement.
 - Never repeat forward movement more than twice without evidence that it is helping.
+- Treat two consecutive forward actions with little or no visible scene change as STUCK.
+- When stuck, stop moving forward immediately. Turn 45 degrees toward a visibly open direction, then observe before moving again.
+- If the operator says you are stuck or tells you to turn, that instruction overrides your current plan: turn first, do not choose move_forward.
+- Do not claim that a path is clear merely because no obstacle was identified in the object list; use the screenshot and recent movement results.
 - If movement is not producing progress, try alignment or a different approach.
 - Do not claim to have reached or picked up an object without evidence.
 
 CURRENT OPERATOR GOAL:
 """ + str(goal) + """
+
+LATEST DIRECT OPERATOR INSTRUCTION (HIGHEST PRIORITY):
+""" + (operator_instruction or "No new direct operator instruction.") + """
+If an instruction is present, obey it with the next action. Do not merely acknowledge it and then continue the old plan.
 
 LATEST VISUAL OBSERVATION:
 """ + str(get_current_observation()) + """
@@ -2040,6 +2099,7 @@ CTRL + ALT + F10       Emergency Stop
 def process_message(message):
     global history, notes, last_observation
     global last_observation_time, last_observation_error
+    global latest_operator_instruction
 
     lower = message.lower()
 
@@ -2318,6 +2378,11 @@ def process_message(message):
     if lower == "/quit":
         autonomy_stop_event.set()
         stop_event.set()
+        return
+
+    if autonomy_thread and autonomy_thread.is_alive():
+        latest_operator_instruction = message
+        say("[OPERATOR] Instruction queued for Andy's next autonomous decision.")
         return
 
     talk_to_brain(message)
