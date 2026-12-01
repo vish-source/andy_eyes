@@ -454,7 +454,7 @@ def capture_rec_room():
 # OLLAMA REQUESTS
 # ============================================================
 
-def ollama_chat(model, chat_messages, timeout, options=None):
+def ollama_chat(model, chat_messages, timeout, options=None, response_format=None):
     payload = {
         "model": model,
         "messages": chat_messages,
@@ -464,6 +464,11 @@ def ollama_chat(model, chat_messages, timeout, options=None):
 
     if options is not None:
         payload["options"] = options
+
+    # Ollama's constrained JSON mode prevents extra prose or multiple
+    # concatenated objects from breaking downstream decision parsing.
+    if response_format is not None:
+        payload["format"] = response_format
 
     response = requests.post(
         OLLAMA_URL,
@@ -1681,7 +1686,8 @@ Examples:
                     options={
                         "temperature": 0.1,
                         "num_predict": 120
-                    }
+                    },
+                    response_format="json"
                 )
 
                 if cancel_event and cancel_event.is_set():
