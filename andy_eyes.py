@@ -683,7 +683,7 @@ def interaction_authorization(action, decision, reason):
 
 
 def read_rec_room_ui(screenshot):
-    """Read only the two measured Rec Room UI hint regions."""
+    """Read Rec Room UI hints, with extra processing for faint floating text."""
 
     try:
         width, height = screenshot.size
@@ -698,9 +698,7 @@ def read_rec_room_ui(screenshot):
         def scale_y(value):
             return round(value * height / reference_height)
 
-        # Exact regions measured by the user.
         # Measured bounds of the full right-side object help menu.
-        # Include all stacked action prompts in the four-action layout.
         held_region = screenshot.crop((
             scale_x(2205),
             scale_y(866),
@@ -708,8 +706,8 @@ def read_rec_room_ui(screenshot):
             scale_y(1177)
         ))
 
-        # Middle-screen interaction hints can also wrap onto multiple
-        # lines, so capture a taller area around the prompt.
+        # Middle-screen interaction hint. The F badge is to the LEFT of
+        # the floating action word (e.g. GRAB), which has no solid background.
         interaction_region = screenshot.crop((
             scale_x(1169),
             scale_y(900),
@@ -717,51 +715,89 @@ def read_rec_room_ui(screenshot):
             scale_y(1060)
         ))
 
-        def recognize(region):
-            # Enlarge the small UI text.
-            region = region.resize(
-                (region.width * 4, region.height * 4),
+        def recognize(region, enhance_faint_text=False):
+            # Enlarge the small UI text before preprocessing.
+            enlarged = region.resize(
+                (region.width * 5, region.height * 5),
                 Image.Resampling.LANCZOS
             )
 
-            region = ImageOps.grayscale(region)
-            region = ImageOps.autocontrast(region)
-            region = ImageEnhance.Contrast(region).enhance(2.0)
-            region = ImageEnhance.Sharpness(region).enhance(2.0)
+            gray = ImageOps.grayscale(enlarged)
+            gray = ImageOps.autocontrast(gray, cutoff=1)
 
-            # Try two recognition modes.
-            result_6 = pytesseract.image_to_string(
-                region,
-                lang="eng",
-                config="--oem 3 --psm 6"
+            # Keep the original recognition path for the right-side menu.
+            if not enhance_faint_text:
+                standard = ImageEnhance.Contrast(gray).enhance(2.0)
+                standard = ImageEnhance.Sharpness(standard).enhance(2.0)
+                result_6 = pytesseract.image_to_string(
+                    standard, lang="eng", config="--oem 3 --psm 6"
+                )
+                result_11 = pytesseract.image_to_string(
+                    standard, lang="eng", config="--oem 3 --psm 11"
+                )
+                return [result_6.strip(), result_11.strip()]
+
+            # Floating white interaction words can be only slightly brighter
+            # than the object label behind them. Try several independent
+            # renderings so one poor threshold does not decide the result.
+            standard = ImageEnhance.Contrast(gray).enhance(2.5)
+            standard = ImageEnhance.Sharpness(standard).enhance(2.5)
+
+            # Local-detail image: suppress slowly changing background
+            # brightness while retaining small, brighter letter strokes.
+            background = gray.filter(ImageFilter.GaussianBlur(radius=12))
+            local_detail = ImageChops.subtract(gray, background, offset=128)
+            local_detail = ImageOps.autocontrast(local_detail, cutoff=1)
+            local_detail = ImageEnhance.Contrast(local_detail).enhance(1.8)
+
+            # Threshold variants help separate faint white lettering from
+            # the label, while the non-thresholded variants remain available.
+            threshold_images = []
+            for threshold in (145, 165, 185):
+                threshold_images.append(
+                    gray.point(
+                        lambda pixel, cutoff=threshold: 255 if pixel >= cutoff else 0
+                    )
+                )
+
+            attempts = []
+            for candidate in (standard, local_detail, *threshold_images):
+                attempts.append(
+                    pytesseract.image_to_string(
+                        candidate, lang="eng", config="--oem 3 --psm 6"
+                    ).strip()
+                )
+                attempts.append(
+                    pytesseract.image_to_string(
+                        candidate, lang="eng", config="--oem 3 --psm 11"
+                    ).strip()
+                )
+
+            # The prompt is usually a short single line. PSM 7 can help when
+            # PSM 6/11 split the key badge and action word incorrectly.
+            attempts.append(
+                pytesseract.image_to_string(
+                    local_detail, lang="eng", config="--oem 3 --psm 7"
+                ).strip()
             )
+            return attempts
 
-            result_11 = pytesseract.image_to_string(
-                region,
-                lang="eng",
-                config="--oem 3 --psm 11"
-            )
-
-            return result_6.strip(), result_11.strip()
-
-        held_6, held_11 = recognize(held_region)
-        interaction_6, interaction_11 = recognize(interaction_region)
-
-        held_text = clean_ocr_text(
-            "\n".join(text for text in (held_6, held_11) if text)
+        held_results = recognize(held_region)
+        interaction_results = recognize(
+            interaction_region,
+            enhance_faint_text=True
         )
 
-        interaction_text = clean_ocr_text(
-            "\n".join(text for text in (interaction_6, interaction_11) if text)
-        )
+        held_text = clean_ocr_text("\n".join(
+            text for text in held_results if text
+        ))
+        interaction_text = clean_ocr_text("\n".join(
+            text for text in interaction_results if text
+        ))
 
-        # The held-object region is the only authority for
-        # determining whether a Drop hint is visible.
-        actions = parse_rec_room_actions(
-            interaction_text,
-             held_text
-        )
-
+        # The held-object region is the only authority for determining
+        # whether a Drop hint is visible. The middle region is used for F.
+        actions = parse_rec_room_actions(interaction_text, held_text)
         holding_confirmed = actions["holding_confirmed"]
 
         return {
@@ -786,7 +822,6 @@ def read_rec_room_ui(screenshot):
             "holding_confirmed": None,
             "holding_status": "Unknown (OCR failed)"
         }
-
 
 def validate_vision_objects(vision_result):
     try:
