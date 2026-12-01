@@ -528,14 +528,15 @@ def remember_observed_objects(vision_data):
     unique = {}
     for name, details in observed:
         key = name.casefold()
-        if key not in unique or (not unique[key] and details):
-            unique[key] = details
+        if key not in unique or (not unique[key][1] and details):
+            unique[key] = (name, details)
 
-    for name, details in list(unique.items())[:15]:
+    saved_items = list(unique.values())[:15]
+    for name, details in saved_items:
         memory.add_interesting_object(name, details)
 
-    if unique:
-        say(f"[MEMORY] Saved {min(len(unique), 15)} visible objects/landmarks from the vision response (no extra model call).")
+    if saved_items:
+        say(f"[MEMORY] Saved {len(saved_items)} visible objects/landmarks from the vision response (no extra model call).")
 
 
 def clean_ocr_text(text):
