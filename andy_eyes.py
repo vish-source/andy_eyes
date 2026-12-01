@@ -482,77 +482,61 @@ def ollama_chat(model, chat_messages, timeout, options=None):
 # ============================================================
 
 
-def remember_observed_objects(observation):
-    if memory is None or not observation:
+def remember_observed_objects(vision_data):
+    """
+    Save objects already identified by the vision response.
+
+    V2 removes the second LLM request previously used only to re-extract
+    objects from the vision model's own JSON output. The visual model remains
+    the source of object descriptions; low-confidence or explicitly invisible
+    items are not added to persistent memory.
+    """
+    if memory is None or not isinstance(vision_data, dict):
         return
 
-    prompt = f"""
-Extract useful physical objects and landmarks from this Rec Room observation.
+    observed = []
+    for category in ("objects", "landmarks"):
+        items = vision_data.get(category, [])
+        if not isinstance(items, list):
+            continue
 
-Return ONLY valid JSON in this format:
-{{
-    "objects": [
-        {{
-            "name": "Boombox",
-            "description": "A boombox on the desk"
-        }}
-    ]
-}}
-
-Rules:
-- Only include objects explicitly mentioned in the observation.
-- Include useful landmarks, furniture, and potentially interactive objects.
-- Do not include UI icons, buttons, or interface labels.
-- Do not invent details about what an object can do.
-- Avoid duplicates.
-- Return an empty objects list if none are mentioned.
-
-Observation:
-{observation}
-"""
-
-    try:
-        response = ollama_chat(
-            BRAIN_MODEL,
-            [{
-                "role": "user",
-                "content": prompt
-            }],
-            BRAIN_TIMEOUT,
-            options={
-                "temperature": 0.1,
-                "num_predict": 250
-            }
-        )
-
-        # Extract JSON, including if the model wraps it in code fences.
-        match = re.search(r"\{.*\}", response, re.DOTALL)
-
-        if not match:
-            say("[MEMORY] Object extraction returned invalid JSON.")
-            return
-
-        data = json.loads(match.group(0))
-        objects = data.get("objects", [])
-
-        if not isinstance(objects, list):
-            return
-
-        for item in objects[:15]:
+        for item in items:
             if not isinstance(item, dict):
                 continue
 
-            name = item.get("name", "")
-            description = item.get("description", "")
+            name = item.get("name")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            if item.get("visible") is False:
+                continue
 
-            if isinstance(name, str) and name.strip():
-                memory.add_interesting_object(name, description)
+            confidence = item.get("confidence")
+            if (
+                isinstance(confidence, bool)
+                or not isinstance(confidence, (int, float))
+                or confidence < 0.60
+            ):
+                continue
 
-        if objects:
-            say(f"[MEMORY] Updated {min(len(objects), 15)} observed objects.")
+            details = item.get("details", "")
+            if not isinstance(details, str):
+                details = ""
 
-    except Exception as error:
-        say(f"[MEMORY] Object extraction failed: {error}")
+            observed.append((name.strip(), details.strip()))
+
+    # Avoid saving the same named item twice when it appears in both arrays.
+    unique = {}
+    for name, details in observed:
+        key = name.casefold()
+        if key not in unique or (not unique[key] and details):
+            unique[key] = details
+
+    for name, details in list(unique.items())[:15]:
+        memory.add_interesting_object(name, details)
+
+    if unique:
+        say(f"[MEMORY] Saved {min(len(unique), 15)} visible objects/landmarks from the vision response (no extra model call).")
+
 
 def clean_ocr_text(text):
     """Remove OCR noise and duplicate UI text."""
@@ -1051,7 +1035,7 @@ Important:
 
         if memory is not None:
             memory.record_observation(combined_observation)
-            remember_observed_objects(vision_result)
+            remember_observed_objects(vision_data)
 
         if announce:
             say("\n[ANDY'S EYES]")
